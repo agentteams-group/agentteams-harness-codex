@@ -167,11 +167,22 @@ index 600693f..9b65780 100644
          native_tool_span.record("success", matches!(&result, Ok((_, true))));
          drop(native_tool_span);
          let success = match &result {
+diff --git a/codex-rs/core/src/tools/parallel.rs b/codex-rs/core/src/tools/parallel.rs
+--- a/codex-rs/core/src/tools/parallel.rs
++++ b/codex-rs/core/src/tools/parallel.rs
+@@ -126,6 +126,6 @@ impl ToolCallRuntime {
+         let dispatch_span = trace_span!(
+             "dispatch_tool_call_with_code_mode_result",
+-            otel.name = %call.tool_name,
++            otel.name = "tool.dispatch",
+             tool_name = %call.tool_name,
+             call_id = call.call_id.as_str(),
+             aborted = false,
 diff --git a/codex-rs/otel/src/provider.rs b/codex-rs/otel/src/provider.rs
 index 305b09e..ce38d48 100644
 --- a/codex-rs/otel/src/provider.rs
 +++ b/codex-rs/otel/src/provider.rs
-@@ -186,7 +186,18 @@ impl OtelProvider {
+@@ -186,7 +186,22 @@ impl OtelProvider {
      }
  
      pub fn trace_export_filter(meta: &tracing::Metadata<'_>) -> bool {
@@ -184,6 +195,10 @@ index 305b09e..ce38d48 100644
 +                | ("codex_core::tasks", "turn" | "session_task.run")
 +                | ("codex_core::tasks::regular", "run_turn")
 +                | ("codex_core::mcp_tool_call", "mcp.tools.call")
++                | (
++                    "codex_core::tools::parallel",
++                    "dispatch_tool_call_with_code_mode_result",
++                )
 +        );
 +        (meta.is_span()
 +            && (task_boundary || meta.fields().field("langfuse.observation.type").is_some()))

@@ -22,6 +22,7 @@ BOUNDARIES = {
     'run_turn',
     'session_task.run',
     'session_task.turn',
+    'tool.dispatch',
 }
 
 
@@ -70,6 +71,9 @@ def main():
             'Model and tool spans must keep the incoming trace identity', observation_spans)
         parents = {s['spanId'] for s in spans if s['name'] in BOUNDARIES and s['traceId'] == TRACE_ID}
         assert parents, 'Native execution boundaries must be retained in the incoming trace'
+        dispatches = {s['spanId'] for s in spans if s['name'] == 'tool.dispatch' and s['traceId'] == TRACE_ID}
+        assert all(s['parentSpanId'] in dispatches for s in observation_spans if s['name'] == 'tool.execute'), (
+            'Spawned tools must link to their dispatch in the incoming trace', dispatches)
         if capture == 'true':
             assert any('TRACE_USER_INPUT' in a.get('langfuse.observation.input', '') for a in generations)
             assert any('TRACE_REASONING_SUMMARY' in a.get('langfuse.observation.output', '') for a in generations)
