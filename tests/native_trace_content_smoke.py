@@ -14,6 +14,18 @@ from native_model_fixture import Model
 from native_task_protocol_smoke import Collector
 
 
+TRACE_ID = '123456789012345678901234567890ab'
+OBSERVATIONS = {'gen_ai.chat', 'tool.execute'}
+BOUNDARIES = {
+    'op.dispatch.user_input',
+    'op.dispatch.shutdown',
+    'run_turn',
+    'session_task.run',
+    'session_task.turn',
+    'tool.dispatch',
+}
+
+
 def main():
     with tempfile.TemporaryDirectory(dir=Path.home()) as tmp, ExitStack() as stack:
         root = Path(tmp)
@@ -38,7 +50,7 @@ def main():
         env = {**os.environ, 'HOME': str(root), 'CODEX_HOME': str(home), 'CODEX_GATEWAY_KEY': 'fixture-key', 'TRACE_FIXTURE_API_KEY': 'fixture-secret-key-123456', 'NO_PROXY': '127.0.0.1,localhost', 'no_proxy': '127.0.0.1,localhost'}
         for key in ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy']:
             env.pop(key, None)
-        with Client(work, env=env) as client:
+        with Client(work, env=env, trace_context={'traceparent': f'00-{TRACE_ID}-12345678901234ab-01'}) as client:
             thread = client.open_thread(None, work, 'fixture', 'Run the local fixture command')['id']
             client.start(thread, 'TRACE_USER_INPUT')
             while True:
@@ -52,10 +64,16 @@ def main():
         generations = [attrs(s) for s in spans if s['name'] == 'gen_ai.chat']
         tools = [attrs(s) for s in spans if s['name'] == 'tool.execute']
         assert len(generations) == 2 and tools
-        assert all(s['name'] != 'auth' for s in spans), 'Internal TRACE-level spans must not flood task telemetry'
-        assert all(s['name'] in {'gen_ai.chat', 'tool.execute'} for s in spans), (
-            'Internal SDK HTTP/config spans must not become separate task traces',
-            sorted({s['name'] for s in spans}))
+        unexpected = {s['name'] for s in spans} - OBSERVATIONS - BOUNDARIES
+        assert not unexpected, ('Internal SDK spans must stay out of task telemetry', sorted(unexpected))
+        observation_spans = [s for s in spans if s['name'] in OBSERVATIONS]
+        assert all(s['traceId'] == TRACE_ID for s in observation_spans), (
+            'Model and tool spans must keep the incoming trace identity', observation_spans)
+        parents = {s['spanId'] for s in spans if s['name'] in BOUNDARIES and s['traceId'] == TRACE_ID}
+        assert parents, 'Native execution boundaries must be retained in the incoming trace'
+        dispatches = {s['spanId'] for s in spans if s['name'] == 'tool.dispatch' and s['traceId'] == TRACE_ID}
+        assert all(s['parentSpanId'] in dispatches for s in observation_spans if s['name'] == 'tool.execute'), (
+            'Spawned tools must link to their dispatch in the incoming trace', dispatches)
         if capture == 'true':
             assert any('TRACE_USER_INPUT' in a.get('langfuse.observation.input', '') for a in generations)
             assert any('TRACE_REASONING_SUMMARY' in a.get('langfuse.observation.output', '') for a in generations)

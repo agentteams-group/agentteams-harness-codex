@@ -66,3 +66,5 @@ jobs:
             codex-harness-test /tests/native_task_protocol_smoke.py
       - name: Verify native stop and supplement against App Server
         run: make -C harness direct-control-smoke IMAGE=codex-harness-test VERSION=latest
+      - name: Verify native Trace correlation and content capture
+        run: make -C harness native-trace-content-smoke IMAGE=codex-harness-test VERSION=latest
