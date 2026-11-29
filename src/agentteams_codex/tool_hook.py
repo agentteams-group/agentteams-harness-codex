@@ -122,6 +122,8 @@ def scoped_tool(frame, hook, path=None):
     prefix = '' if recovery['kind'] == 'task' else 'matrix.message.'
     if before:
         call = {'id': hook['tool_use_id'], 'name': hook['tool_name'], 'arguments': hook['tool_input']}
+        if hook['tool_name'].startswith('mcp__'):
+            call['pre_effect_error_codes'] = ['MCP_NOT_DISPATCHED']
         request['action'] = prefix + 'begin_tools'
         if path is not None:
             begin_scoped_tool(path, request, call, delegated)
@@ -145,6 +147,13 @@ def scoped_tool(frame, hook, path=None):
     # inside structuredContent is not the protocol's failure flag.
     if hook['tool_name'].startswith('mcp__') and isinstance(response, dict) and response.get('isError') is True:
         receipt['status'] = 'error'
+        outcome = (response.get('_meta') or {}).get('agentteams.mcpOutcome')
+        if outcome == 'unconfirmed':
+            # Preserve the native failure with the original operation open.
+            # The normal admission check fences any following inference.
+            return
+        if outcome == 'not_dispatched':
+            receipt.update(effect='none', error_code='MCP_NOT_DISPATCHED')
     execute({**request, 'action': prefix + 'finish_tools', 'operation_id': operation['id'],
              'results': [receipt]})
 

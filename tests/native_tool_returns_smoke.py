@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import sys
 import tempfile
 import threading
@@ -56,6 +57,47 @@ class Controller(BaseHTTPRequestHandler):
         pass
 
 
+class MCP(BaseHTTPRequestHandler):
+    calls = 0
+
+    def do_GET(self):
+        self.send_response(405)
+        self.end_headers()
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        method = request["method"]
+        if method == "initialize":
+            result = {"protocolVersion": request["params"]["protocolVersion"], "capabilities": {"tools": {}},
+                      "serverInfo": {"name": "fixture", "version": "1"}}
+        elif method == "tools/list":
+            result = {"tools": [{"name": "record", "description": "Fixture write", "inputSchema": {"type": "object"}}]}
+        elif method == "tools/call":
+            type(self).calls += 1
+            if Model.mode == "mcp-http":
+                self.send_error(503, "Fixture returned a failure")
+                return
+            if Model.mode == "mcp-disconnect":
+                self.connection.shutdown(socket.SHUT_RDWR)
+                self.connection.close()
+                return
+            result = {"isError": True, "content": [{"type": "text", "text": "Fixture returned a tool error"}],
+                      "_meta": {"agentteams.mcpOutcome": "unconfirmed"}}  # Upstream may not set the local marker.
+        else:
+            self.send_response(202)
+            self.end_headers()
+            return
+        data = json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *_args):
+        pass
+
+
 class Model(BaseHTTPRequestHandler):
     requests = []
 
@@ -66,7 +108,10 @@ class Model(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         output = [entry for entry in request["input"] if entry.get("type") == "function_call_output"]
-        if not output:
+        if self.mode.startswith("mcp-"):
+            arguments = [] if self.mode == "mcp-invalid" else {}
+            name = "record"
+        elif not output:
             arguments = {"cmd": self.tool_command, "yield_time_ms": 1000}
             if self.mode == "handler-error":
                 arguments["workdir"] = str(self.work / "nonexistent")
@@ -75,6 +120,8 @@ class Model(BaseHTTPRequestHandler):
             pending = re.search(r"Process running with session ID (\d+)", json.dumps(output[-1]))
             arguments = {"session_id": int(pending[1]), "chars": "", "yield_time_ms": 1000} if pending else None
             name = "write_stdin"
+        if self.mode.startswith("mcp-") and len(self.requests) > 1:
+            arguments = None
         if arguments is not None:
             item = {"id": "fc_" + str(len(self.requests)), "type": "function_call",
                     "call_id": "call_" + str(len(self.requests)), "name": name,
@@ -82,6 +129,8 @@ class Model(BaseHTTPRequestHandler):
         else:
             item = {"id": "final", "type": "message", "role": "assistant", "status": "completed",
                     "content": [{"type": "output_text", "text": "NATIVE_RETURN_COMPLETE", "annotations": []}]}
+        if self.mode.startswith("mcp-") and arguments is not None:
+            item["namespace"] = "mcp__fixture"
         items = [item]
         if self.mode == "overlap" and not output:
             second = {**item, "id": "fc_second", "call_id": "call_second",
@@ -105,7 +154,7 @@ class Model(BaseHTTPRequestHandler):
 
 
 def main(mode):
-    assert mode in {"async", "failure", "handler-error", "overlap"}
+    assert mode in {"async", "failure", "handler-error", "overlap", "mcp-invalid", "mcp-http", "mcp-disconnect", "mcp-business"}
     with tempfile.TemporaryDirectory(prefix="native-returns-") as directory, ExitStack() as stack:
         root = Path(directory)
         home, work = root / ".codex", root / "workspace"
@@ -118,7 +167,8 @@ def main(mode):
             Model.tool_command = "sleep 0.6; printf FIRST_OK"
         model, controller = [stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), handler))
                              for handler in (Model, Controller)]
-        for server in (model, controller):
+        mcp = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), MCP)) if mode.startswith("mcp-") else None
+        for server in (model, controller, mcp) if mcp else (model, controller):
             threading.Thread(target=server.serve_forever, daemon=True).start()
             stack.callback(server.shutdown)
         token = root / "token"
@@ -138,6 +188,9 @@ def main(mode):
         config = {"member": {"role": "worker", "runtime": "codex"}, "desired": {"model": {
             "model": "test-model", "gatewayUrl": f"http://127.0.0.1:{model.server_port}"}}}
         model_name, instructions = prepare(config, home, work, plugin)
+        if mcp:
+            with (home / "config.toml").open("a") as config_file:
+                config_file.write(f'\n[mcp_servers.fixture]\nurl = "http://127.0.0.1:{mcp.server_port}"\ndefault_tools_approval_mode = "approve"\n')
         with Client(work, env=dict(os.environ)) as client:
             require_hooks(client, work)
             thread = client.open_thread(None, work, model_name, instructions)["id"]
@@ -146,7 +199,23 @@ def main(mode):
                 event = client.next_event(30)
                 if event.get("method") == "turn/completed":
                     break
-            scope.require_admitted()
+            if mode != "mcp-disconnect":
+                scope.require_admitted()
+        if mcp:
+            if mode == "mcp-disconnect":
+                assert MCP.calls == 1 and len(Model.requests) == 1, (MCP.calls, len(Model.requests))
+                assert Controller.commits == ["started"], Controller.commits
+            else:
+                assert MCP.calls == (0 if mode == "mcp-invalid" else 1), MCP.calls
+                assert len(Model.requests) == 2, len(Model.requests)
+                assert Controller.commits == ["started", "verified"], Controller.commits
+                cp = Controller.checkpoint
+                artifact = cp["artifacts"][-1]
+                receipt = json.loads((root / "storage" / artifact["key"]).read_bytes())["results"][0]
+                assert receipt["status"] == "error", receipt
+                assert receipt.get("effect") == ("none" if mode == "mcp-invalid" else None), receipt
+            print("Native MCP disposition passed:", mode)
+            return
         assert len(Model.requests) >= 2, "Known tool return blocked the next native request"
         assert Controller.commits and Controller.commits[-1] == "verified", Controller.commits
         assert all(Controller.commits[i:i + 2] == ["started", "verified"]
