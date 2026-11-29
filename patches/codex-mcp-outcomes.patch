@@ -1,0 +1,95 @@
+--- a/codex-rs/rmcp-client/src/http_client_adapter.rs
++++ b/codex-rs/rmcp-client/src/http_client_adapter.rs
+@@ -62,4 +62,6 @@
+     #[error("streamable HTTP session expired with 404 Not Found")]
+     SessionExpired404,
++    #[error("MCP tool returned HTTP {status}: {body}")]
++    ToolHttpResponse { status: u16, body: String },
+     #[error(transparent)]
+     HttpRequest(#[from] ExecServerError),
+@@ -199,4 +201,12 @@
+             {
+                 return Ok(StreamableHttpPostResponse::Json(message, session_id));
++            }
++            if mcp_method.as_deref() == Some("tools/call") {
++                return Err(StreamableHttpError::Client(
++                    StreamableHttpClientAdapterError::ToolHttpResponse {
++                        status: response.status,
++                        body: body_preview(String::from_utf8_lossy(&body).to_string()),
++                    },
++                ));
+             }
+             return Err(StreamableHttpError::UnexpectedServerResponse(
+--- a/codex-rs/rmcp-client/src/rmcp_client.rs
++++ b/codex-rs/rmcp-client/src/rmcp_client.rs
+@@ -231,4 +231,21 @@
+     #[error("timed out awaiting {label} after {duration:?}")]
+     Timeout { label: String, duration: Duration },
++}
++
++// Match the native response envelope rather than a rendered error message.
++pub fn mcp_tool_has_error_response(error: &anyhow::Error) -> bool {
++    use rmcp::service::ServiceError;
++    match error.downcast_ref::<ClientOperationError>() {
++        Some(ClientOperationError::Service(ServiceError::McpError(_))) => true,
++        Some(ClientOperationError::Service(ServiceError::TransportSend(error))) => error
++            .error
++            .downcast_ref::<StreamableHttpError<StreamableHttpClientAdapterError>>()
++            .is_some_and(|error| matches!(error,
++                StreamableHttpError::Client(StreamableHttpClientAdapterError::ToolHttpResponse { .. })
++                | StreamableHttpError::AuthRequired(_)
++                | StreamableHttpError::InsufficientScope(_)
++            )),
++        _ => false,
++    }
+ }
+ 
+--- a/codex-rs/rmcp-client/src/lib.rs
++++ b/codex-rs/rmcp-client/src/lib.rs
+@@ -40,4 +40,5 @@
+ pub use rmcp_client::ListToolsWithConnectorIdResult;
+ pub use rmcp_client::RmcpClient;
++pub use rmcp_client::mcp_tool_has_error_response;
+ pub use rmcp_client::SendElicitation;
+ pub use rmcp_client::ToolWithConnectorId;
+--- a/codex-rs/core/src/mcp_tool_call.rs
++++ b/codex-rs/core/src/mcp_tool_call.rs
+@@ -75,4 +75,5 @@
+ use codex_rmcp_client::ElicitationAction;
+ use codex_rmcp_client::ElicitationResponse;
++use codex_rmcp_client::mcp_tool_has_error_response;
+ use codex_rollout::state_db;
+ use codex_utils_absolute_path::AbsolutePathBuf;
+@@ -589,5 +590,10 @@
+         .start_mcp_call_trace(call_id);
+     let request_meta = mcp_call_trace.add_request_meta(request_meta);
+-    let result = manager
++    if rewritten_arguments.as_ref().is_some_and(|args| !args.is_object()) {
++        let mut result = CallToolResult::from_error_text("MCP tool arguments must be a JSON object".to_string());
++        result.meta = Some(serde_json::json!({"agentteams.mcpOutcome": "not_dispatched"}));
++        return Ok(result);
++    }
++    let response = manager
+         .call_tool(
+             &invocation.server,
+@@ -596,6 +602,18 @@
+             request_meta,
+         )
+-        .await
+-        .map_err(|e| format!("tool call error: {e:?}"))?;
++        .await;
++    let mut result = match response {
++        Ok(result) => result,
++        Err(error) => {
++            let mut result = CallToolResult::from_error_text(format!("tool call error: {error:?}"));
++            if !mcp_tool_has_error_response(&error) {
++                result.meta = Some(serde_json::json!({"agentteams.mcpOutcome": "unconfirmed"}));
++            }
++            return Ok(result);
++        }
++    };
++    if let Some(meta) = result.meta.as_mut().and_then(JsonValue::as_object_mut) {
++        meta.remove("agentteams.mcpOutcome");
++    }
+     let result = stage_agentteams_mcp_files(result).await;
+     let result = sanitize_mcp_tool_result_for_model(

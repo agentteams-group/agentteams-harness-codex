@@ -47,7 +47,7 @@ jobs:
             docker run --rm --network none --entrypoint /opt/venv/bin/python3 -v "${{ github.workspace }}/harness/tests:/tests:ro" \
               codex-harness-test /tests/native_tool_smoke.py "$decision"
           done
-          for mode in async failure handler-error; do
+          for mode in async failure handler-error mcp-invalid mcp-http mcp-business mcp-disconnect; do
             docker run --rm --network none --entrypoint /opt/venv/bin/python3 \
               -e AT_SOURCE=/opt/agentteams \
               -v "${{ github.workspace }}/harness/tests:/tests:ro" \
