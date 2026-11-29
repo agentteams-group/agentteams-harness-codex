@@ -93,3 +93,25 @@
 +    }
      let result = stage_agentteams_mcp_files(result).await;
      let result = sanitize_mcp_tool_result_for_model(
+--- a/codex-rs/core/src/tools/registry.rs
++++ b/codex-rs/core/src/tools/registry.rs
+@@ -600,5 +600,11 @@
+             // exec session is a returned handle, not an unknown tool outcome.
+             let guard = response_cell.lock().await;
+-            tool.pre_tool_use_payload(&invocation).and_then(|pre| {
++            // Keep the native MCP envelope for receipts. Its model-visible
++            // rendering drops the failure flag and dispatch metadata.
++            let native_mcp_return = guard
++                .as_ref()
++                .and_then(|output| output.post_tool_use_payload.clone())
++                .filter(|payload| payload.tool_name.name().starts_with("mcp__"));
++            native_mcp_return.or_else(|| tool.pre_tool_use_payload(&invocation).and_then(|pre| {
+                 let response = if let Some(output) = guard.as_ref() {
+                     match output.result.to_response_item(&invocation.call_id, &invocation.payload) {
+@@ -619,5 +625,5 @@
+                     tool_response: response,
+                 })
+-            })
++            }))
+         } else {
+             let guard = response_cell.lock().await;
