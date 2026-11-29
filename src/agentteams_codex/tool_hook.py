@@ -2,6 +2,8 @@
 import json
 import os
 import sys
+import time
+from pathlib import Path
 
 from task_recovery import RecoveryConflict
 from worker_matrix_state import WorkerMatrix
@@ -64,7 +66,36 @@ def check_phase_tool(context, hook):
             raise RecoveryConflict("This Task phase permits only the public Task tool")
 
 
-def scoped_tool(frame, hook):
+def begin_scoped_tool(path, request, call, delegated):
+    """Let the currently running tool settle before admitting the next hook."""
+    from task_recovery_rpc import execute
+    from .admission import admit, locked, write
+
+    while True:
+        with locked(path):
+            frame = json.loads(path.read_text())
+            recovery = frame.get("recovery")
+            if not recovery or recovery["identity"] != request["identity"]:
+                raise RecoveryConflict("Native tool execution was replaced while waiting")
+            pending = frame.get("native_tool")
+            if pending and pending["identity"] == recovery["identity"]:
+                current = execute({**request, "action": "current" if recovery["kind"] == "task"
+                                   else "matrix.message.owned"})
+                task = current["task"] if recovery["kind"] == "task" else current
+                operation = (task["execution"].get("checkpoint") or {}).get("operation") or {}
+            else:
+                operation = {}
+            if operation.get("state") != "started" or operation.get("id") != pending["operation"]:
+                admit(frame)
+                if not delegated:
+                    admitted = execute({**request, "calls": [call]})
+                    frame["native_tool"] = {"identity": request["identity"], "operation": admitted}
+                    write(path, frame)
+                return
+        time.sleep(0.25)
+
+
+def scoped_tool(frame, hook, path=None):
     """Use private SDK registration and the common operation journal."""
     from task_recovery_rpc import execute
     from .admission import admit
@@ -75,10 +106,12 @@ def scoped_tool(frame, hook):
         raise RecoveryConflict('Unexpected native tool hook')
     if before:
         check_phase_tool(frame['context'], hook)
-        admit(frame)
-    if policy['mode'] == 'delegate':
-        return
+        if path is None or not frame.get('recovery'):
+            admit(frame)
+    delegated = policy['mode'] == 'delegate'
     recovery = frame.get('recovery')
+    if delegated and not recovery:
+        return
     if not recovery:
         # Manager turns use canonical Task authority and native tool permissions;
         # they do not own the Worker execution journal.
@@ -88,9 +121,14 @@ def scoped_tool(frame, hook):
     request = {'identity': recovery['identity'], 'runtime': 'codex', 'device_delivery': True}
     prefix = '' if recovery['kind'] == 'task' else 'matrix.message.'
     if before:
-        execute({**request, 'action': prefix + 'begin_tools',
-                 'calls': [{'id': hook['tool_use_id'], 'name': hook['tool_name'],
-                            'arguments': hook['tool_input']}]})
+        call = {'id': hook['tool_use_id'], 'name': hook['tool_name'], 'arguments': hook['tool_input']}
+        request['action'] = prefix + 'begin_tools'
+        if path is not None:
+            begin_scoped_tool(path, request, call, delegated)
+        elif not delegated:
+            execute({**request, 'calls': [call]})
+        return
+    if delegated:
         return
     # A started operation blocks normal admission. Only the owned finish path
     # may inspect it after the SDK has returned an actual tool response.
@@ -112,7 +150,7 @@ def scoped_tool(frame, hook):
 
 
 def main():
-    from .admission import load
+    from .admission import ENV, load
     frame = load()
     scoped = os.getenv("AGENTTEAMS_CODEX_MESSAGE_EXECUTION")
     context = json.loads(os.getenv("AGENTTEAMS_CODEX_TASK_CONTEXT", "{}"))
@@ -121,15 +159,14 @@ def main():
     try:
         hook = json.load(sys.stdin)
         if frame:
-            scoped_tool(frame, hook)
+            scoped_tool(frame, hook, Path(os.environ[ENV]))
         else:
             check_phase_tool(context, hook)
             if scoped:
                 checkpoint_tool(WorkerMatrix("codex", device_delivery=True), json.loads(scoped), hook)
     except Exception as error:
         if frame and hook.get("hook_event_name") == "PreToolUse":
-            from .admission import ENV, locked, write
-            from pathlib import Path
+            from .admission import locked, write
             from task_recovery import Recovery
             path = Path(os.environ[ENV])
             with locked(path):

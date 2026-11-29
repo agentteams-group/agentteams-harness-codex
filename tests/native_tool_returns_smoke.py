@@ -82,14 +82,21 @@ class Model(BaseHTTPRequestHandler):
         else:
             item = {"id": "final", "type": "message", "role": "assistant", "status": "completed",
                     "content": [{"type": "output_text", "text": "NATIVE_RETURN_COMPLETE", "annotations": []}]}
-        response = {"id": "response_" + str(len(self.requests)), "object": "response", "output": [item]}
-        for kind, fields in [
-            ("response.created", {"response": {**response, "status": "in_progress"}}),
-            ("response.output_item.added", {"output_index": 0, "item": item}),
-            ("response.output_item.done", {"output_index": 0, "item": item}),
-            ("response.completed", {"response": {**response, "status": "completed",
-                "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}}),
-        ]:
+        items = [item]
+        if self.mode == "overlap" and not output:
+            second = {**item, "id": "fc_second", "call_id": "call_second",
+                      "arguments": json.dumps({"cmd": "printf SECOND_OK", "yield_time_ms": 1000})}
+            items.append(second)
+        response = {"id": "response_" + str(len(self.requests)), "object": "response", "output": items}
+        frames = [("response.created", {"response": {**response, "status": "in_progress"}})]
+        for index, entry in enumerate(items):
+            frames.extend([
+                ("response.output_item.added", {"output_index": index, "item": entry}),
+                ("response.output_item.done", {"output_index": index, "item": entry}),
+            ])
+        frames.append(("response.completed", {"response": {**response, "status": "completed",
+            "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}}))
+        for kind, fields in frames:
             self.wfile.write(("event: " + kind + "\ndata: " + json.dumps({"type": kind, **fields}) + "\n\n").encode())
             self.wfile.flush()
 
@@ -98,7 +105,7 @@ class Model(BaseHTTPRequestHandler):
 
 
 def main(mode):
-    assert mode in {"async", "failure", "handler-error"}
+    assert mode in {"async", "failure", "handler-error", "overlap"}
     with tempfile.TemporaryDirectory(prefix="native-returns-") as directory, ExitStack() as stack:
         root = Path(directory)
         home, work = root / ".codex", root / "workspace"
@@ -107,6 +114,8 @@ def main(mode):
         Model.mode, Model.work = mode, work
         Model.tool_command = ("python3 -c 'import time; time.sleep(2.5); print(\"ASYNC_RETURN_OK\")'"
                          if mode == "async" else "python3 -c 'import sys; print(\"KNOWN_FAILURE\"); sys.exit(7)'")
+        if mode == "overlap":
+            Model.tool_command = "sleep 0.6; printf FIRST_OK"
         model, controller = [stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), handler))
                              for handler in (Model, Controller)]
         for server in (model, controller):
@@ -149,6 +158,9 @@ def main(mode):
                 item for request in Model.requests for item in request["input"]
                 if item.get("type") in {"function_call", "function_call_output"}]
             assert "ASYNC_RETURN_OK" in actual_outputs
+        elif mode == "overlap":
+            assert "FIRST_OK" in actual_outputs and "SECOND_OK" in actual_outputs, (actual_outputs, Controller.commits)
+            assert Controller.commits == ["started", "verified"] * 2, Controller.commits
         elif mode == "failure":
             assert "KNOWN_FAILURE" in actual_outputs
             assert "code 7" in actual_outputs
