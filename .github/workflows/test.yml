@@ -64,6 +64,9 @@ jobs:
             -v "${{ github.workspace }}/at:/at:ro" \
             -v "${{ github.workspace }}/harness/tests:/tests:ro" \
             codex-harness-test /tests/native_task_protocol_smoke.py
+          docker run --rm --network none --entrypoint /opt/venv/bin/python3 \
+            -v "${{ github.workspace }}/harness/tests:/tests:ro" \
+            codex-harness-test /tests/native_mcp_local_files_smoke.py
       - name: Verify native stop and supplement against App Server
         run: make -C harness direct-control-smoke IMAGE=codex-harness-test VERSION=latest
       - name: Verify native Trace correlation and content capture

@@ -808,6 +808,9 @@ class Bridge:
             "AGENTTEAMS_RUN_ID": run_id(event),
         }
         environment.pop(CONTEXT_ENV, None)
+        environment.pop("AGENTTEAMS_MCP_SCRATCH_DIRECTORY", None)
+        if event.get("recovery") and (scratch_directory := (task_context.get("context") or {}).get("scratchDirectory")):
+            environment["AGENTTEAMS_MCP_SCRATCH_DIRECTORY"] = scratch_directory
         native_scope = NativeScope(self.home, self.plugin, task_context,
             {'kind': 'task', 'identity': event['recovery']} if event.get('recovery') else
             {'kind': 'message', 'identity': event['message_execution']} if event.get('message_execution') else None)

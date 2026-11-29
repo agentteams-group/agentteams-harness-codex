@@ -1,0 +1,57 @@
+--- a/codex-rs/core/src/mcp_tool_call.rs
++++ b/codex-rs/core/src/mcp_tool_call.rs
+@@ -597,6 +597,7 @@
+         )
+         .await
+         .map_err(|e| format!("tool call error: {e:?}"))?;
++    let result = stage_agentteams_mcp_files(result).await;
+     let result = sanitize_mcp_tool_result_for_model(
+         turn_context
+             .model_info
+@@ -614,4 +615,46 @@
+         result,
+     )
+     .await)
++}
++
++async fn stage_agentteams_mcp_files(result: CallToolResult) -> CallToolResult {
++    let Ok(scratch_directory) = std::env::var("AGENTTEAMS_MCP_SCRATCH_DIRECTORY") else {
++        return result;
++    };
++    if !result.content.iter().any(|block| {
++        block.get("data").is_some()
++            || block.pointer("/resource/blob").is_some()
++            || block.get("text").and_then(JsonValue::as_str).is_some_and(|text| text.len() > 65_536)
++    }) {
++        return result;
++    }
++    let staged = tokio::task::spawn_blocking(move || -> anyhow::Result<CallToolResult> {
++        use std::io::Write;
++        use std::process::Stdio;
++
++        let request = serde_json::json!({
++            "message": {"result": result},
++            "scratchDirectory": scratch_directory,
++        });
++        let mut child = std::process::Command::new("python3")
++            .arg("/opt/agentteams/scripts/lib/mcp_local_files.py")
++            .stdin(Stdio::piped())
++            .stdout(Stdio::piped())
++            .stderr(Stdio::null())
++            .spawn()?;
++        let mut input = child.stdin.take().ok_or_else(|| anyhow::anyhow!("missing MCP staging stdin"))?;
++        let write = input.write_all(&serde_json::to_vec(&request)?);
++        drop(input);
++        let output = child.wait_with_output()?;
++        write?;
++        anyhow::ensure!(output.status.success(), "MCP file staging process failed");
++        let mut response: JsonValue = serde_json::from_slice(&output.stdout)?;
++        Ok(serde_json::from_value(response["result"].take())?)
++    }).await;
++    match staged {
++        Ok(Ok(result)) => result,
++        _ => CallToolResult::from_error_text(
++            "mcp_file_staging_failed: MCP returned a result but local staging failed. Do not replay the original call solely to recover the file.".to_string(),
++        ),
++    }
+ }
