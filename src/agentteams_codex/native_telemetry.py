@@ -65,3 +65,9 @@ def configuration(attributes=None):
     lines += ['[otel.span_attributes]']
     lines += [json.dumps(key) + ' = ' + json.dumps(value) for key, value in (attributes or {}).items()]
     return lines
+
+def turn_config_args(attributes):
+    if os.getenv('AGENTTEAMS_OTEL_ENABLED', '').lower() not in {'true', '1'}:
+        return []
+    table = ', '.join(f'{json.dumps(key)} = {json.dumps(value)}' for key, value in attributes.items())
+    return ['-c', 'otel.span_attributes={' + table + '}']

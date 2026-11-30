@@ -6,7 +6,6 @@ import json
 from contextlib import nullcontext
 import os
 from pathlib import Path
-import queue
 import tempfile
 import threading
 import time
@@ -67,7 +66,7 @@ with tempfile.TemporaryDirectory() as temporary:
     bridge.config, bridge.agent_ids, bridge.rooms = read_runtime(bridge.runtime_path), set(), {'!dm:test': 'personal'}
     bridge.journal = Journal(root / 'journal.json')
     bridge.manager_receipts = None
-    bridge.controls, bridge.stop, bridge.pending_requests, bridge.active = queue.Queue(), threading.Event(), {}, None
+    bridge.config_lock, bridge.stop, bridge.room_turns = threading.RLock(), threading.Event(), {}
     bridge.matrix = Mock()
     def matrix_request(method, path, *args):
         if '/context/' in path:
@@ -128,7 +127,7 @@ with tempfile.TemporaryDirectory() as temporary:
                 while bridge.journal.data['events']['$supplement']['status'] != 'completed' and time.monotonic() < deadline:
                     time.sleep(0.025)
                 assert bridge.journal.data['events']['$supplement']['status'] == 'completed', ('native steer was not accepted', bridge.matrix.send_text.call_args_list, errors)
-                assert bridge.active['event']['event_id'] == '$original'
+                assert bridge.room_turns[event['room_id']]['event']['event_id'] == '$original'
                 os.kill(int(Model.pidfile.read_text()), 0)
                 assert not Model.marker.exists()
                 release.touch()

@@ -29,6 +29,71 @@ from agentteams_codex.client import CodexError
 
 
 class StateTests(unittest.TestCase):
+    def test_worker_starts_every_ready_room_while_preserving_room_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bridge = Bridge.__new__(Bridge)
+            bridge.stop = threading.Event()
+            bridge.journal = Journal(Path(directory) / "journal.json")
+            bridge.managed = Mock(available={"$first", "$second", "$private", "$team", "$other"})
+            bridge.journal.ingest([
+                {"event_id": "$first", "room_id": "!task", "recovery": {"task_id": "task"}},
+                {"event_id": "$second", "room_id": "!task"},
+                {"event_id": "$private", "room_id": "!private"},
+                {"event_id": "$team", "room_id": "!team"},
+                {"event_id": "$other", "room_id": "!other"},
+            ], "cursor")
+            rooms_ready = threading.Barrier(5)
+            released = threading.Event()
+
+            def process(event_id, record):
+                if event_id != "$second":
+                    rooms_ready.wait(timeout=3)
+                    released.wait()
+                record["status"] = "completed"
+
+            bridge.process_room = process
+            records = bridge.journal.data["events"]
+            running = {}
+            try:
+                bridge.schedule_rooms(running)
+                rooms_ready.wait(timeout=3)
+                self.assertEqual(set(running), {"!task", "!private", "!team", "!other"})
+                self.assertTrue(all(thread.is_alive() for thread in running.values()))
+                self.assertEqual(records["$second"]["status"], "queued")
+                self.assertEqual(Journal(bridge.journal.path).data["cursor"], "cursor")
+            finally:
+                released.set()
+                for thread in running.values():
+                    thread.join()
+            self.assertEqual(records["$first"]["status"], "completed")
+            running.clear()
+            bridge.schedule_rooms(running)
+            running["!task"].join(timeout=3)
+            self.assertEqual(records["$second"]["status"], "completed")
+
+    def test_assignment_notification_runs_its_recovered_task_before_later_room_work(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bridge = Bridge.__new__(Bridge)
+            bridge.stop = threading.Event()
+            bridge.journal = Journal(Path(directory) / "journal.json")
+            bridge.managed = Mock(available={"$assigned", "$later"})
+            bridge.journal.ingest([
+                {"event_id": "$assigned", "room_id": "!task", "shared_key": "retained",
+                 "coordination_session": "coordination-task:exec-one:delivery-one"},
+                {"event_id": "$later", "room_id": "!task"},
+                {"event_id": "recovery:dev-team/exec-one:1", "room_id": "!task",
+                 "recovery": {"task_id": "exec-one"}, "session_source_event_ids": ["$assigned"]},
+            ], "cursor")
+            records = bridge.journal.data["events"]
+            bridge.process_room = Mock()
+            running = {}
+            bridge.schedule_rooms(running)
+            running["!task"].join(timeout=3)
+            key = "recovery:dev-team/exec-one:1"
+            bridge.process_room.assert_called_once_with(key, records[key])
+            self.assertEqual(records["$assigned"]["status"], "queued")
+            self.assertEqual(records["$later"]["status"], "queued")
+
     def test_manager_skips_completed_source_from_another_runtime_before_native_dispatch(self):
         from agentteams_receipts import Receipts
         with tempfile.TemporaryDirectory() as temporary:
@@ -48,6 +113,7 @@ class StateTests(unittest.TestCase):
             bridge.workspace = bridge.home = bridge.plugin = Path(temporary)
             bridge.runtime_path = Path(temporary) / 'runtime.yaml'
             bridge.runtime_path.write_text('member:\n  runtime: codex\n')
+            bridge.config_lock = threading.RLock()
             bridge.config = {}
             bridge.journal = Journal(Path(temporary) / 'journal.json')
             bridge.matrix = Mock()
@@ -99,9 +165,8 @@ class StateTests(unittest.TestCase):
             bridge.runtime_path.write_text("member:\n  runtime: codex\n")
             bridge.config = {}
             bridge.journal = Journal(Path(temporary) / "journal.json")
-            bridge.controls = queue.Queue()
+            bridge.config_lock = threading.RLock()
             bridge.stop = threading.Event()
-            bridge.pending_requests = {}
             bridge.reply = Mock()
             bridge.matrix = Mock()
             bridge.direct_member = Mock(return_value=False)
@@ -109,7 +174,10 @@ class StateTests(unittest.TestCase):
             supplement = {**event, "event_id": "$supplement", "body": "additional input", "control": True,
                           "execution_control": {"action": "steer"}}
             bridge.journal.ingest([event, supplement], "cursor")
-            bridge.controls.put((supplement, "/steer", "additional input", "thread-1", "turn-1"))
+            controls = queue.Queue()
+            controls.put((supplement, "/steer", "additional input", "thread-1", "turn-1"))
+            bridge.room_turns = {"!dm": {"event": event, "thread_id": "thread-1", "turn_id": "turn-1",
+                                        "controls": controls, "pending_requests": {}}}
             with patch("agentteams_codex.bridge.prepare", return_value=("model", "instructions")), patch("agentteams_codex.bridge.prepare_turn", return_value=({'role': 'worker', 'sources': [], 'sourceEvent': '$request'}, '', None)), patch("agentteams_codex.bridge.Client") as factory:
                 client = factory.return_value.__enter__.return_value
                 client.open_thread.return_value = {"id": "thread-1", "turns": []}
@@ -130,13 +198,13 @@ class StateTests(unittest.TestCase):
             bridge.runtime_path.write_text("member:\n  runtime: codex\n")
             bridge.config, bridge.agent_ids, bridge.user_id = {}, set(), "@agent:test"
             bridge.journal = Journal(Path(temporary) / "journal.json")
-            bridge.controls, bridge.stop, bridge.pending_requests = queue.Queue(), threading.Event(), {}
+            bridge.config_lock, bridge.stop = threading.RLock(), threading.Event()
             bridge.reply, bridge.execution_status = Mock(), Mock()
             bridge.matrix = Mock()
             bridge.direct_member = Mock(return_value=True)
             event = {"event_id": "$original", "room_id": "!dm", "sender": "@human:test", "body": "original", "kind": "text"}
             bridge.journal.ingest([event], "cursor")
-            bridge.active = {"event": event, "thread_id": "thread-1", "turn_id": "turn-1"}
+            bridge.room_turns = {"!dm": {"event": event, "thread_id": "thread-1", "turn_id": "turn-1", "controls": queue.Queue(), "pending_requests": {}}}
             for index in range(2):
                 self.assertTrue(bridge.handle_control({**event, "event_id": f"$supplement-{index}",
                     "body": f"additional {index}", "execution_control": {
@@ -285,36 +353,36 @@ class StateTests(unittest.TestCase):
         bridge.matrix.request.return_value = {'joined': {'@worker:matrix': {}, '@human:matrix': {}}}
         scheduled = {'event_id': '$scheduled', 'room_id': '!dm', 'sender': bridge.user_id}
         self.assertTrue(bridge.direct_member(scheduled))
-        bridge.active = {'event': scheduled, 'thread_id': 'thread', 'turn_id': 'turn'}
+        controls = queue.Queue()
+        bridge.room_turns = {'!dm': {'event': scheduled, 'thread_id': 'thread', 'turn_id': 'turn', 'controls': controls, 'pending_requests': {}}}
         bridge.journal = Mock()
         bridge.journal.data = {'cursor': 'verified-cursor'}
-        bridge.controls = queue.Queue()
         bridge.reply = Mock()
         bridge.task_supplement = Mock(return_value=False)
         event = {'event_id': '$human', 'room_id': '!dm', 'sender': '@human:matrix', 'body': 'new input',
                  'execution_control': {'action': 'steer', 'agent_id': bridge.user_id, 'run_id': '$scheduled'}}
         self.assertTrue(bridge.handle_control(event))
-        self.assertEqual(bridge.controls.get()[1], '/steer')
+        self.assertEqual(controls.get()[1], '/steer')
         bridge.matrix.request.return_value['joined']['@third:matrix'] = {}
         self.assertFalse(bridge.direct_member(scheduled))
         bridge.handle_control(event)
-        self.assertTrue(bridge.controls.empty())
+        self.assertTrue(controls.empty())
 
     def test_control_is_scoped_to_room_and_requesting_human(self):
         bridge = Bridge.__new__(Bridge)
         bridge.config = {"team": {"admin": {"matrixUserId": "@admin:matrix"}}}
         bridge.agent_ids = {"@other-agent:matrix"}
-        bridge.controls = queue.Queue()
+        controls = queue.Queue()
         bridge.reply = Mock()
-        bridge.active = {"event": {"room_id": "!one", "sender": "@human:matrix"}}
+        bridge.room_turns = {"!one": {"event": {"room_id": "!one", "sender": "@human:matrix"}, "controls": controls, "pending_requests": {}}}
         event = {"body": "/cancel", "room_id": "!one", "sender": "@other-agent:matrix"}
         self.assertFalse(bridge.handle_control({**event, "body": "/redirect ordinary text"}))
         self.assertTrue(bridge.handle_control(event))
-        self.assertTrue(bridge.controls.empty())
+        self.assertTrue(controls.empty())
         bridge.handle_control({**event, "sender": "@human:matrix", "room_id": "!other"})
-        self.assertTrue(bridge.controls.empty())
+        self.assertTrue(controls.empty())
         bridge.handle_control({**event, "sender": "@human:matrix"})
-        self.assertEqual(bridge.controls.get()[1], "/cancel")
+        self.assertEqual(controls.get()[1], "/cancel")
 
 
 if __name__ == "__main__":

@@ -11,12 +11,12 @@ def test_task_supplement_uses_core_authority():
     bridge.user_id = '@dev:test'
     bridge.config = {'member': {'matrixUserId': '@dev:test'}, 'team': {'name': 'alpha', 'leaderName': 'lead', 'members': [
         {'name': 'lead', 'role': 'team_leader', 'matrixUserId': '@lead:test'}]}}
-    bridge.active = {'event': {'room_id': '!task:test', 'recovery': {'task_id': 'exec-one', 'team_id': 'alpha'}}}
+    bridge.room_turns = {'!task:test': {'event': {'room_id': '!task:test', 'recovery': {'task_id': 'exec-one', 'team_id': 'alpha'}}}}
     event = {'event_id': '$source', 'room_id': '!task:test', 'sender': '@lead:test', 'body': '@dev:test Use the updated requirements'}
     assert bridge.task_supplement(event)
     assert not bridge.task_supplement({**event, 'sender': '@other:test'})
     assert not bridge.task_supplement({**event, 'room_id': '!other:test'})
-    bridge.active['event'].pop('recovery')
+    bridge.room_turns['!task:test']['event'].pop('recovery')
     assert not bridge.task_supplement(event)
 
 

@@ -129,8 +129,12 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
     # remains under the project's control.
     user_skills = home.parent / ".agents" / "skills"
     user_skills.mkdir(parents=True, exist_ok=True)
+    builtin_links = {skill.parent.name: skill.parent for skill in skills}
     for old in user_skills.iterdir():
-        if old.is_symlink():
+        if not old.is_symlink():
+            continue
+        expected = builtin_links.get(old.name)
+        if expected != old.resolve() and (expected or old.name not in desired.get("skills", [])):
             old.unlink()
     for skill in skills:
         destination = user_skills / skill.parent.name
@@ -268,7 +272,10 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
         else:
             raise ValueError(f"MCP server {name} requires url or command")
     lines += native_telemetry_configuration(trace_attributes)
-    (home / "config.toml").write_text("\n".join(lines) + "\n")
+    path = home / "config.toml"
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text("\n".join(lines) + "\n")
+    temporary.replace(path)
     if (task_scope or {}).get('completion'):
         context.append("你正在总体验收收尾。报告第一句明确写验收通过或需要返工，再列实际交付文件、必要验证证据及限制。正文保持简短，不重复整份需求、不堆砌长验收表格；完整细节保留在报告文件中。通过 task complete 提交真实验收报告，系统会在任务房间保留这段正文并回传原会话；过程折叠后仍须直接看到结论和产物。")
     context.append("面向用户的开始说明、公开过程摘要、阶段结论和验收报告统一使用中文。发起任务时，系统会完整保存当前 Human 原文；create.spec 只补充本条输入以外不可缺少的前文，当前输入完整时省略 spec，不要复制或改写当前需求来填 spec。你无需发送独立的接收、保存、已通知等回执。")
