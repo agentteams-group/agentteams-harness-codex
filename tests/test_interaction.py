@@ -64,10 +64,9 @@ class InteractionTests(unittest.TestCase):
             bridge.agent_ids = set()
             bridge.rooms = {"!room:matrix": "team"}
             bridge.journal = Journal(root / "journal.json")
-            bridge.controls = queue.Queue()
+            bridge.config_lock = threading.RLock()
             bridge.stop = threading.Event()
-            bridge.pending_requests = {}
-            bridge.active = None
+            bridge.room_turns = {}
             bridge.matrix = Mock()
             event = {
                 "event_id": "$request",
@@ -86,9 +85,9 @@ class InteractionTests(unittest.TestCase):
                             "confirmation_id": approval["request_id"], "context_id": approval["context_id"],
                             "answer": "approved" if command.startswith("/approve") else "rejected"}
                         bridge.handle_control({**event, "body": "Human decision", "answer": {**answer, "agent_id": "@other:matrix"}})
-                        self.assertTrue(bridge.controls.empty())
+                        self.assertTrue(bridge.room_turns[event["room_id"]]["controls"].empty())
                         bridge.handle_control({**event, "sender": "@intruder:matrix", "body": "Human decision", "answer": answer})
-                        self.assertTrue(bridge.controls.empty())
+                        self.assertTrue(bridge.room_turns[event["room_id"]]["controls"].empty())
                         bridge.handle_control({**event, "body": "Human decision", "answer": answer})
                         return
                     if stale_context:
@@ -115,9 +114,9 @@ class InteractionTests(unittest.TestCase):
                 else:
                     answer = {"confirmation_id": card["confirmation_id"], "responses": responses}
                     bridge.handle_control({**event, "body": "已提交选择", "answer": {**answer, "confirmation_id": "old-card"}})
-                    self.assertTrue(bridge.controls.empty())
+                    self.assertTrue(bridge.room_turns[event["room_id"]]["controls"].empty())
                     bridge.handle_control({**event, "sender": "@intruder:matrix", "body": "已提交选择", "answer": answer})
-                    self.assertTrue(bridge.controls.empty())
+                    self.assertTrue(bridge.room_turns[event["room_id"]]["controls"].empty())
                     bridge.handle_control({**event, "body": "已提交选择", "answer": answer})
             bridge.matrix.send_content.side_effect = respond_card
 
@@ -163,7 +162,7 @@ class InteractionTests(unittest.TestCase):
                             if 'status' in call.args[1]['org.agentteams.run']['blocks'][0]]
                 self.assertEqual([card['status'] for card in receipts], ['pending', termination])
                 self.assertEqual(receipts[0]['confirmation_id'], receipts[1]['confirmation_id'])
-                self.assertEqual(bridge.pending_requests, {})
+                self.assertEqual(bridge.room_turns, {})
                 return
             approvals = [call.args[3] for call in bridge.reply.call_args_list if len(call.args) > 3 and call.args[3]]
             if method in {"item/commandExecution/requestApproval", "item/fileChange/requestApproval"}:
@@ -242,14 +241,14 @@ class InteractionTests(unittest.TestCase):
         bridge.config = {"team": {"admin": {"matrixUserId": "@admin:test"}}}
         bridge.user_id = "@codex:test"
         bridge.agent_ids = {"@worker:test"}
-        bridge.controls = queue.Queue()
-        bridge.active = {"event": {"room_id": "!room:test", "sender": "@human:test"}, "thread_id": "thread", "turn_id": "turn"}
+        controls = queue.Queue()
+        bridge.room_turns = {"!room:test": {"event": {"room_id": "!room:test", "sender": "@human:test"}, "thread_id": "thread", "turn_id": "turn", "controls": controls, "pending_requests": {}}}
         bridge.reply = Mock()
         for sender in ["@worker:test", "@stranger:test"]:
             bridge.handle_control({"room_id": "!room:test", "sender": sender, "body": "/approve req-1"})
-        self.assertTrue(bridge.controls.empty())
+        self.assertTrue(controls.empty())
         bridge.handle_control({"room_id": "!room:test", "sender": "@human:test", "body": "/approve req-1"})
-        self.assertEqual(bridge.controls.get_nowait()[1:3], ("/approve", "req-1"))
+        self.assertEqual(controls.get_nowait()[1:3], ("/approve", "req-1"))
 
     def test_question_receipt_retries_from_persisted_journal_after_restart(self):
         with tempfile.TemporaryDirectory() as temporary:

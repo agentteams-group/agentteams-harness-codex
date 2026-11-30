@@ -169,12 +169,8 @@ def main():
             write(path, frame)
         # The SDK has flushed the actual receipt items. Persist this same native
         # state before allowing the next model request, including process restore.
-        from .bridge import snapshot_codex, mc
-        archive = home.parent / 'runtime/codex-state.tar.gz'
-        snapshot_codex(home, archive)
-        prefix = os.getenv('AGENTTEAMS_STORAGE_PREFIX')
-        if prefix:
-            mc('cp', str(archive), f"{prefix}/agents/{os.environ['AGENTTEAMS_WORKER_NAME']}/runtime/{archive.name}")
+        from .bridge import persist_native_state
+        persist_native_state(home, home.parent / 'runtime/codex-state.tar.gz')
         mark_blocked(False)
         print(json.dumps({'ok': True}))
         return

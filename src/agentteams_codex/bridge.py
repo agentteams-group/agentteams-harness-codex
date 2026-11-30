@@ -2,6 +2,7 @@
 
 import json
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import os
 from pathlib import Path
@@ -21,13 +22,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from .client import Client, CodexError, completed_answer
 from .native_input import rollout_digest, checkpoint_rows_present, saved_message
 from .input_barrier import InputBarrier, ENV as BARRIER_ENV
-from .admission import Scope as NativeScope, ENV as SCOPE_ENV, COMMAND_ENV as ADMISSION_COMMAND_ENV
+from .admission import Scope as NativeScope, ENV as SCOPE_ENV, COMMAND_ENV as ADMISSION_COMMAND_ENV, locked
 from .managed_matrix import ManagedMatrix
 from .tool_hook import require_hooks
 from .tool_progress import ToolProgress, run_id
 from .config import managed_worker, native_approval_policy, prepare, read_runtime, sync_assigned_skills, _role
 from .task_protocol import CONTEXT_ENV, prepare_turn, delivery_context, common
-from .native_telemetry import trace_attributes
+from .native_telemetry import trace_attributes, turn_config_args
 from .mcp_approvals import automatic_native_response, automatic_response, is_tool_approval, decision as mcp_decision
 try:
     from runtime_observability import event as trace_event
@@ -171,7 +172,15 @@ def snapshot_codex(home, destination):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         if (home / "sessions").exists():
-            shutil.copytree(home / "sessions", root / "sessions")
+            def copy_session(source, target):
+                if Path(source).suffix != ".jsonl":
+                    return shutil.copyfile(source, target)
+                # Another running session can be appending. Persist complete
+                # native rows only so resume never loads a torn JSON record.
+                content = Path(source).read_bytes()
+                Path(target).write_bytes(content[:content.rfind(b"\n") + 1])
+                return target
+            shutil.copytree(home / "sessions", root / "sessions", copy_function=copy_session)
         for database in home.glob("*.sqlite"):
             with (
                 closing(sqlite3.connect(database)) as source,
@@ -183,6 +192,16 @@ def snapshot_codex(home, destination):
             for child in root.iterdir():
                 archive.add(child, arcname=child.name)
         temporary.replace(destination)
+
+
+def persist_native_state(home, archive):
+    # The native admission subprocess and all room turns upload the same
+    # archive. Hold one interprocess lock until the upload finishes.
+    with locked(archive):
+        snapshot_codex(home, archive)
+        prefix = os.getenv("AGENTTEAMS_STORAGE_PREFIX")
+        if prefix:
+            mc("cp", str(archive), f"{prefix}/agents/{os.environ['AGENTTEAMS_WORKER_NAME']}/runtime/{archive.name}")
 
 
 def restore_codex(archive, home):
@@ -231,9 +250,8 @@ class Bridge:
         self.journal = Journal(self.runtime_path.parent / "codex-bridge-state.json")
         restore_codex(self.runtime_path.parent / "codex-state.tar.gz", self.home)
         self.stop = threading.Event()
-        self.controls = queue.Queue()
-        self.active = None
-        self.pending_requests = {}
+        self.room_turns = {}
+        self.config_lock = threading.RLock()
         self.last_sync = 0
         self.reported_ready = False
         self.config = read_runtime(self.runtime_path)
@@ -338,8 +356,10 @@ class Bridge:
             del self.journal.data['handoff_context'][key]
         self.journal.save()
 
-    def flush_handoff_context(self):
+    def flush_handoff_context(self, busy_rooms=()):
         for key, pending in list(self.journal.data.get('handoff_context', {}).items()):
+            if self.journal.data['events'].get(key, {}).get('event', {}).get('room_id') in busy_rooms:
+                continue
             try:
                 native = common(self.plugin, 'task_native')
                 receipts = native.dispatched_receipts(pending['outgoing'], self.user_id, native.controller_json)
@@ -377,7 +397,7 @@ class Bridge:
             return True
         return False
 
-    def recover_tasks(self, only_task=None):
+    def recover_tasks(self, only_task=None, busy_rooms=()):
         from task_recovery import Recovery, enabled
         if not enabled() or self.config.get("member", {}).get("role") == "manager":
             return
@@ -387,7 +407,7 @@ class Bridge:
         snapshot = recovery.discover()
         for entry in snapshot["tasks"]:
             task_id, team = entry["task"]["task_id"], entry["team_id"]
-            if only_task is not None and task_id != only_task:
+            if (only_task is not None and task_id != only_task) or entry["task"].get("room_id") in busy_rooms:
                 continue
             try:
                 claimed = recovery.claim(snapshot, entry)
@@ -462,7 +482,8 @@ class Bridge:
         if managed_worker():
             channel = self.config["matrix"]
             self.matrix = MatrixClient(channel["transport"]["homeserver"], channel["accessToken"])
-            prepare(self.config, self.home, self.workspace, self.plugin)
+            with self.config_lock:
+                prepare(self.config, self.home, self.workspace, self.plugin)
         else:
             self.matrix = MatrixClient(os.environ["AGENTTEAMS_MATRIX_URL"], os.environ["AGENTTEAMS_WORKER_MATRIX_TOKEN"])
             sync_assigned_skills(self.config, self.home, self.plugin)
@@ -480,9 +501,7 @@ class Bridge:
                 path.is_file() for path in self.workspace.rglob("*")
             )
         path = self.runtime_path.parent / "codex-state.tar.gz"
-        snapshot_codex(self.home, path)
-        if prefix:
-            mc("cp", str(path), f"{prefix}/agents/{self.name}/runtime/{path.name}")
+        persist_native_state(self.home, path)
 
     def checkpoint_refreshed_input(self, record, frame):
         self.persist_codex(include_workspace=False)
@@ -553,11 +572,13 @@ class Bridge:
 
     def task_supplement(self, event):
         from runtime_control import task_supplement
-        current = (self.active or {}).get("event") or {}
+        current = self.room_turns.get(event["room_id"], {}).get("event") or {}
         return task_supplement(self.config, {**(current.get("recovery") or {}),
                                             "room_id": current.get("room_id")}, event)
 
     def handle_control(self, event):
+        active = self.room_turns.get(event["room_id"])
+        pending_requests = active["pending_requests"] if active else {}
         body = event["body"]
         answer = event.get("answer")
         if isinstance(answer, dict) and answer.get("kind") == "tool_approval":
@@ -573,7 +594,7 @@ class Bridge:
                 return True
             if answer.get("agent_id") and answer["agent_id"] != self.user_id:
                 return True
-            request_id = next((key for key, value in self.pending_requests.items()
+            request_id = next((key for key, value in pending_requests.copy().items()
                                if value.get("_confirmation_id") == answer.get("confirmation_id")), None)
             if request_id is None:
                 return True
@@ -583,7 +604,6 @@ class Bridge:
         if control is not None:
             if not isinstance(control, dict) or control.get("action") not in {"stop", "steer"} or control.get("agent_id") != self.user_id:
                 return True
-            active = self.active
             if not active or control.get("run_id") != active["event"]["event_id"] or event["room_id"] != active["event"]["room_id"]:
                 return control["action"] == "stop"
             if active["event"]["sender"] not in {event["sender"], self.user_id} or not self.direct_member(event):
@@ -599,7 +619,6 @@ class Bridge:
         if verb not in {"/cancel", "/steer", "/approve", "/reject", "/answer"}:
             if verb != "/redirect" or control is None:
                 return False
-        active = self.active
         admin = self.config.get("team", {}).get("admin", {}).get("matrixUserId")
         if not active or event["room_id"] != active["event"]["room_id"]:
             self.reply(event, "No Codex turn is active in this room.", "control")
@@ -615,7 +634,7 @@ class Bridge:
         else:
             if event.get("control_execution"):
                 event["awaiting_native_control"] = True
-            self.controls.put(
+            active["controls"].put(
                 (
                     event,
                     verb,
@@ -683,7 +702,8 @@ class Bridge:
                         temporary.unlink()
                         warnings = self.home / "skill-warnings.json"
                         if warnings.is_file() and json.loads(warnings.read_text()):
-                            sync_assigned_skills(self.config, self.home, self.plugin)
+                            with self.config_lock:
+                                sync_assigned_skills(self.config, self.home, self.plugin)
                 if getattr(self, "managed", None):
                     stage = "matrix.shared_sync"
                     queued, failures = self.managed.poll()
@@ -787,8 +807,8 @@ class Bridge:
             task_context.update(sources=saved["sources"], inputRefreshPending=False)
             task_facts += "\n[Task input references]\n" + json.dumps([
                 {key: source[key] for key in ("inputId", "eventId")} for source in saved["sources"]])
-        model, instructions = prepare(config, self.home, self.workspace, self.plugin,
-            trace_attributes=trace_attributes(config, event, task_context), task_scope=task_context)
+        with self.config_lock:
+            model, instructions = prepare(config, self.home, self.workspace, self.plugin, task_scope=task_context)
         if task_facts:
             instructions += "\n\n" + task_facts
         delivered, acknowledgements = delivery_context(self.plugin, _role(config), event["room_id"],
@@ -796,7 +816,8 @@ class Bridge:
         if delivered:
             instructions += "\n\n" + delivered
             record["delivery_context_ack"] = acknowledgements
-        working_directory = task_output or event.get("room_workdir") or self.workspace
+        workspace = event.get("message_workspace", self.workspace)
+        working_directory = task_output or event.get("room_workdir") or workspace
         credential = os.getenv("AGENTTEAMS_WORKER_GATEWAY_KEY") or config.get(
             "desired", {}
         ).get("model", {}).get("gatewayKey", "")
@@ -814,7 +835,7 @@ class Bridge:
         native_scope = NativeScope(self.home, self.plugin, task_context,
             {'kind': 'task', 'identity': event['recovery']} if event.get('recovery') else
             {'kind': 'message', 'identity': event['message_execution']} if event.get('message_execution') else None)
-        scratch = Path((task_context.get('context') or {}).get('scratchDirectory') or self.workspace / '.scratch')
+        scratch = Path((task_context.get('context') or {}).get('scratchDirectory') or workspace / '.scratch')
         scratch.mkdir(parents=True, exist_ok=True)
         environment.update({SCOPE_ENV: str(native_scope.path),
                             ADMISSION_COMMAND_ENV: json.dumps([sys.executable, '-m', 'agentteams_codex.admission']),
@@ -830,7 +851,7 @@ class Bridge:
             text, attachment = materialize_attachment(
                 event,
                 self.matrix,
-                self.workspace,
+                workspace,
                 int(
                     os.getenv(
                         "AGENTTEAMS_MATRIX_ATTACHMENT_MAX_BYTES", str(25 * 1024 * 1024)
@@ -843,7 +864,8 @@ class Bridge:
                 image = attachment
         trace_event("inference.begin", model=model, room_id=event["room_id"], event_id=event["event_id"], layer="agent_turn")
         with InputBarrier() as input_barrier, Client(working_directory, env={**environment, BARRIER_ENV: input_barrier.path},
-                trace_context=(event.get("_task_protocol_meta") or {}).get("otel_carrier")) as client:
+                trace_context=(event.get("_task_protocol_meta") or {}).get("otel_carrier"),
+                config_args=turn_config_args(trace_attributes(config, event, task_context))) as client:
             if event.get("message_execution") or event.get("recovery") or any(task_context.get(key) for key in ("planning", "review", "completion")):
                 require_hooks(client, working_directory)
             try:
@@ -886,11 +908,12 @@ class Bridge:
             )
             record["turn_id"] = turn["id"]
             self.checkpoint_input(client, thread_id, turn["id"], record)
-            self.active = {
-                "event": event,
-                "thread_id": thread_id,
-                "turn_id": turn["id"],
-            }
+            room_turn = self.room_turns.setdefault(event["room_id"], {
+                "controls": queue.Queue(), "pending_requests": {},
+                "event": event, "thread_id": thread_id, "turn_id": turn["id"],
+            })
+            controls = room_turn["controls"]
+            pending_requests = room_turn["pending_requests"]
             direct = self.direct_member(event)
             record["direct"] = direct
             if direct:
@@ -911,9 +934,9 @@ class Bridge:
                     if deadline is not None and time.monotonic() > deadline:
                         client.control("turn/interrupt", thread_id, turn["id"])
                         raise TimeoutError("Codex task timed out")
-                    while not self.controls.empty():
+                    while not controls.empty():
                         source, verb, argument, target_thread, target_turn = (
-                            self.controls.get_nowait()
+                            controls.get_nowait()
                         )
                         try:
                             if (target_thread, target_turn) != (thread_id, turn["id"]):
@@ -937,7 +960,7 @@ class Bridge:
                                     self.journal.save()
                             else:
                                 request_id, _, answer = argument.partition(" ")
-                                request = self.pending_requests.get(request_id)
+                                request = pending_requests.get(request_id)
                                 if request is None:
                                     raise ValueError(
                                         "Approval/input request is missing or expired"
@@ -996,7 +1019,7 @@ class Bridge:
                                 else:
                                     result = {"action": "decline", "content": None}
                                 client.send({"id": request["id"], "result": result})
-                                self.pending_requests.pop(request_id, None)
+                                pending_requests.pop(request_id, None)
                                 if method == "item/tool/requestUserInput" and request.get("_confirmation_id"):
                                     self.question_receipt(event, request, "answered")
                                 if method in {"item/commandExecution/requestApproval", "item/fileChange/requestApproval"} or (method == "mcpServer/elicitation/request" and is_tool_approval(request.get("params", {}), thread_id, turn['id'])):
@@ -1047,7 +1070,7 @@ class Bridge:
                                     client.send({"id": message["id"], "result": response})
                                     continue
                             request_id = str(message["id"])
-                            self.pending_requests[request_id] = message
+                            pending_requests[request_id] = message
                             if method == "item/tool/requestUserInput":
                                 confirmation_id = "codex-input-" + hashlib.sha256(
                                     f"{thread_id}:{turn['id']}:{request_id}".encode()).hexdigest()
@@ -1167,8 +1190,8 @@ class Bridge:
                     tool_progress.finish("quiet" if state == "completed" else "cancelled" if state == "interrupted" else "failed")
                 except Exception as error:
                     trace_event("progress.delivery_failed", event_id=event["event_id"], error_type=type(error).__name__)
-                self.active = None
-                for request_id, request in list(self.pending_requests.items()):
+                self.room_turns.pop(event["room_id"], None)
+                for request_id, request in list(pending_requests.items()):
                     if request.get("_confirmation_id"):
                         self.question_receipt(event, request, "expired" if deadline is not None and time.monotonic() >= deadline else "cancelled")
                     if request["method"] in {"item/commandExecution/requestApproval", "item/fileChange/requestApproval"}:
@@ -1176,7 +1199,7 @@ class Bridge:
                             "version": 1, "runtime": "codex", "request_id": request_id, "status": "expired",
                             "context_id": f"{thread_id}:{turn['id']}",
                         })
-                self.pending_requests.clear()
+                pending_requests.clear()
 
     def attach_late_assignment(self, event):
         """Attach an assignment delivered after self-discovery without making a second turn."""
@@ -1207,7 +1230,8 @@ class Bridge:
         if not thread:
             return False
         config = read_runtime(self.runtime_path)
-        model, instructions = prepare(config, self.home, self.workspace, self.plugin)
+        with self.config_lock:
+            model, instructions = prepare(config, self.home, self.workspace, self.plugin)
         environment = {**os.environ, "CODEX_APPROVAL_POLICY": native_approval_policy(config),
                        "CODEX_GATEWAY_KEY": config["desired"]["model"]["gatewayKey"],
                        CONTEXT_ENV: json.dumps({"role": _role(config), "sourceEvent": event["event_id"],
@@ -1299,14 +1323,11 @@ class Bridge:
         record["status"] = "completed"
         trace_event("message.sent", room_id=event["room_id"], event_id=event_id, reply_event_id=message_id)
         # Retain bounded replay protection; pending events are never pruned.
-        completed = [
-            key
-            for key, value in self.journal.data["events"].items()
-            if value["status"] == "completed"
-        ]
-        for old in completed[:-2000]:
-            del self.journal.data["events"][old]
-        self.journal.save()
+        with self.journal.lock:
+            completed = [key for key, value in self.journal.data["events"].items() if value["status"] == "completed"]
+            for old in completed[:-2000]:
+                del self.journal.data["events"][old]
+            self.journal.save()
 
     def process_recovered_task(self, event_id, record):
         from task_recovery import Recovery, RecoveryConflict
@@ -1407,36 +1428,60 @@ class Bridge:
             while not self.stop.is_set() and not self.scan_ready.wait(0.5):
                 continue
         next_discovery = time.monotonic() + 5
-        while not self.stop.is_set():
-            if self.managed and time.monotonic() >= next_discovery:
-                try:
-                    self.flush_handoff_context()
-                    self.recover_tasks()
-                except (RecoveryConflict, RecoveryUnavailable) as error:
-                    trace_event("task.scan_pending", error_type=type(error).__name__)
-                next_discovery = time.monotonic() + 5
-            pending = [
-                (key, value)
-                for key, value in list(self.journal.data["events"].items())
-                if value["status"] not in {"completed", "superseded"}
-                and (not self.managed or value["event"].get("recovery") or key in self.managed.available)
-            ]
-            for event_id, record in pending:
-                if self.stop.is_set():
-                    break
-                try:
-                    self.process(event_id, record)
-                except Exception as error:
-                    detail = error.stderr if isinstance(error, subprocess.CalledProcessError) and error.stderr else str(error)
-                    trace_event("delivery.failed", event_id=event_id, error_type=type(error).__name__, error=detail[:4096])
-                    print(
-                        f"[agentteams-codex] delivery pending: {type(error).__name__}",
-                        flush=True,
-                    )
-                    self.stop.wait(2)
-                    if not self.managed:
-                        break
-            self.stop.wait(0.2)
+        # Keep the shared Matrix consumer and the Worker start identity.
+        # Submit at most one turn per room, including recovered task turns.
+        limit = 2 if self.managed else 1
+        running = {}
+        with ThreadPoolExecutor(max_workers=limit) as executor:
+            while not self.stop.is_set():
+                for room, future in list(running.items()):
+                    if future.done():
+                        future.result()
+                        del running[room]
+                if self.managed and time.monotonic() >= next_discovery:
+                    try:
+                        self.flush_handoff_context(running)
+                        self.recover_tasks(busy_rooms=running)
+                    except (RecoveryConflict, RecoveryUnavailable) as error:
+                        trace_event("task.scan_pending", error_type=type(error).__name__)
+                    next_discovery = time.monotonic() + 5
+                self.schedule_rooms(executor, running, limit)
+                self.stop.wait(0.2)
+
+    def schedule_rooms(self, executor, running, limit):
+        with self.journal.lock:
+            pending = list(self.journal.data["events"].items())
+        legacy_busy = any(
+            item.get("outbox_before") is not None and not item.get("room_workspace")
+            and item["event"]["room_id"] in running
+            and item["status"] not in {"completed", "superseded"}
+            for _, item in pending
+        )
+        considered = set(running)
+        for event_id, record in pending:
+            if self.stop.is_set() or len(running) >= limit:
+                break
+            event = record["event"]
+            room = event["room_id"]
+            if room in considered or record["status"] in {"completed", "superseded"}:
+                continue
+            if self.managed and not event.get("recovery") and event_id not in self.managed.available:
+                continue
+            considered.add(room)
+            legacy = "outbox_before" in record and not record.get("room_workspace")
+            if legacy and legacy_busy:
+                continue
+            running[room] = executor.submit(self.process_room, event_id, record)
+            legacy_busy = legacy_busy or legacy
+
+    def process_room(self, event_id, record):
+        try:
+            self.process(event_id, record)
+        except Exception as error:
+            detail = error.stderr if isinstance(error, subprocess.CalledProcessError) and error.stderr else str(error)
+            trace_event("delivery.failed", event_id=event_id, error_type=type(error).__name__, error=detail[:4096])
+            print(f"[agentteams-codex] delivery pending: {type(error).__name__}", flush=True)
+            self.stop.wait(2)
 
 
 def main():
@@ -1452,7 +1497,7 @@ def main():
         def do_GET(self):
             ready = bool(bridge.last_sync and time.time() - bridge.last_sync < 90)
             body = json.dumps(
-                {"ok": ready, "runtime": "codex", "active": bridge.active is not None}
+                {"ok": ready, "runtime": "codex", "active": bool(bridge.room_turns)}
             ).encode()
             self.send_response(
                 200

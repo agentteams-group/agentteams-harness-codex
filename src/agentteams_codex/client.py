@@ -22,12 +22,12 @@ class CodexError(RuntimeError):
 
 
 class Client:
-    def __init__(self, workspace: Path, *, command=None, env=None, timeout=60, trace_context=None):
+    def __init__(self, workspace: Path, *, command=None, env=None, timeout=60, trace_context=None, config_args=()):
         self.approval_policy = (os.environ if env is None else env).get('CODEX_APPROVAL_POLICY', 'never')
         self.trace_context = {key: value for key, value in (trace_context or {}).items()
                               if key in {"traceparent", "tracestate"} and isinstance(value, str)}
         self.proc = subprocess.Popen(
-            command or (["codex-app-server"] if shutil.which("codex-app-server") else ["codex", "app-server"]),
+            [*(command or (["codex-app-server"] if shutil.which("codex-app-server") else ["codex", "app-server"])), *config_args],
             cwd=workspace,
             env=env,
             stdin=subprocess.PIPE,

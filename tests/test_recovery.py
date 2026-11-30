@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
@@ -184,6 +185,7 @@ class RecoveryTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.bridge = Bridge.__new__(Bridge)
+        self.bridge.config_lock = threading.RLock()
         self.bridge.config = {"team": {"name": "team"}}
         self.bridge.home = Path(self.tmp.name)
         self.bridge.user_id = "@alice:test"

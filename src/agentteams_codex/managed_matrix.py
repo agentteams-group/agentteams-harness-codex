@@ -94,7 +94,7 @@ class ManagedMatrix:
         verb = event["body"].partition(" ")[0]
         if control is None and "answer" not in event and verb not in {"/cancel", "/steer", "/approve", "/reject", "/answer"}:
             return False
-        active = self.bridge.active or {}
+        active = self.bridge.room_turns.get(event["room_id"], {})
         if (isinstance(control, dict) and control.get("action") == "steer"
                 and control.get("run_id") != active.get("event", {}).get("event_id")):
             return False  # A late supplement remains ordinary work.
@@ -219,7 +219,7 @@ class ManagedMatrix:
             if digest:
                 sessions.remember(work, view, identity, thread_id, digest, int(time.time()) + 86400)
 
-    def save_outputs(self, identity, event, answer, outputs):
+    def save_outputs(self, identity, event, answer, outputs, *, workspace=None):
         """Save immutable bytes before the first upload. Ambiguous sends stay fenced."""
         bridge = self.bridge
         if not outputs:
@@ -234,7 +234,7 @@ class ManagedMatrix:
         with tempfile.TemporaryDirectory() as directory:
             files, calls = [], []
             for relative in outputs:
-                original = workspace_output_path(bridge.workspace, relative)
+                original = workspace_output_path(workspace or bridge.workspace, relative)
                 path = Path(directory) / str(len(files)) / original.name
                 path.parent.mkdir()
                 shutil.copyfile(original, path)
@@ -314,8 +314,16 @@ class ManagedMatrix:
             if claim["execution"].get("checkpoint"):
                 current["body"] += "\n" + claim["resume_text"]
             matrix.message_current(identity)
+            root = self.bridge.workspace
             if "outbox_before" not in record:
-                record["outbox_before"] = snapshot_outbox(self.bridge.workspace)
+                record["room_workspace"] = True
+            workspace = root
+            if record.get("room_workspace"):
+                workspace = current.get("room_workdir") or root / ".rooms" / hashlib.sha256(event["room_id"].encode()).hexdigest()
+                workspace.mkdir(parents=True, exist_ok=True)
+                current["message_workspace"] = workspace
+            if "outbox_before" not in record:
+                record["outbox_before"] = snapshot_outbox(workspace)
                 self.bridge.journal.save()
             try:
                 answer = self.bridge.run_turn(current, record)
@@ -339,8 +347,8 @@ class ManagedMatrix:
                 record["status"] = "completed"
                 self.bridge.journal.save()
                 return
-            outputs = changed_outbox_files(self.bridge.workspace, record["outbox_before"])
-            claim = self.save_outputs(identity, event, answer, outputs)
+            outputs = changed_outbox_files(workspace, record["outbox_before"])
+            claim = self.save_outputs(identity, event, answer, outputs, workspace=workspace)
         if claim["recovery"] != "deliver":
             return
         if (event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {}).get("kind") == "assistant_digest":
