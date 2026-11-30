@@ -1,6 +1,5 @@
 import io
 import os
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import queue
 import sqlite3
@@ -30,40 +29,47 @@ from agentteams_codex.client import CodexError
 
 
 class StateTests(unittest.TestCase):
-    def test_worker_runs_different_rooms_while_preserving_room_order(self):
-        with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(max_workers=2) as executor:
+    def test_worker_starts_every_ready_room_while_preserving_room_order(self):
+        with tempfile.TemporaryDirectory() as directory:
             bridge = Bridge.__new__(Bridge)
             bridge.stop = threading.Event()
             bridge.journal = Journal(Path(directory) / "journal.json")
-            bridge.managed = Mock(available={"$first", "$second", "$other"})
+            bridge.managed = Mock(available={"$first", "$second", "$private", "$team", "$other"})
             bridge.journal.ingest([
                 {"event_id": "$first", "room_id": "!task", "recovery": {"task_id": "task"}},
                 {"event_id": "$second", "room_id": "!task"},
-                {"event_id": "$other", "room_id": "!private"},
+                {"event_id": "$private", "room_id": "!private"},
+                {"event_id": "$team", "room_id": "!team"},
+                {"event_id": "$other", "room_id": "!other"},
             ], "cursor")
-            entered, released = threading.Event(), threading.Event()
+            rooms_ready = threading.Barrier(5)
+            released = threading.Event()
 
             def process(event_id, record):
-                if event_id == "$first":
-                    entered.set()
-                    assert released.wait(3)
+                if event_id != "$second":
+                    rooms_ready.wait(timeout=3)
+                    released.wait()
                 record["status"] = "completed"
-                return event_id
 
             bridge.process_room = process
+            records = bridge.journal.data["events"]
             running = {}
             try:
-                bridge.schedule_rooms(executor, running, 2)
-                self.assertTrue(entered.wait(3))
-                self.assertEqual(running["!private"].result(timeout=3), "$other")
-                self.assertFalse(running["!task"].done())
-                self.assertEqual(bridge.journal.data["events"]["$second"]["status"], "queued")
+                bridge.schedule_rooms(running)
+                rooms_ready.wait(timeout=3)
+                self.assertEqual(set(running), {"!task", "!private", "!team", "!other"})
+                self.assertTrue(all(thread.is_alive() for thread in running.values()))
+                self.assertEqual(records["$second"]["status"], "queued")
                 self.assertEqual(Journal(bridge.journal.path).data["cursor"], "cursor")
             finally:
                 released.set()
-            self.assertEqual(running.pop("!task").result(timeout=3), "$first")
-            bridge.schedule_rooms(executor, running, 2)
-            self.assertEqual(running["!task"].result(timeout=3), "$second")
+                for thread in running.values():
+                    thread.join()
+            self.assertEqual(records["$first"]["status"], "completed")
+            running.clear()
+            bridge.schedule_rooms(running)
+            running["!task"].join(timeout=3)
+            self.assertEqual(records["$second"]["status"], "completed")
 
     def test_manager_skips_completed_source_from_another_runtime_before_native_dispatch(self):
         from agentteams_receipts import Receipts

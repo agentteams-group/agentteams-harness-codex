@@ -2,7 +2,6 @@
 
 import json
 import hashlib
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import os
 from pathlib import Path
@@ -1430,13 +1429,12 @@ class Bridge:
         next_discovery = time.monotonic() + 5
         # Keep the shared Matrix consumer and the Worker start identity.
         # Submit at most one turn per room, including recovered task turns.
-        limit = 2 if self.managed else 1
         running = {}
-        with ThreadPoolExecutor(max_workers=limit) as executor:
+        try:
             while not self.stop.is_set():
-                for room, future in list(running.items()):
-                    if future.done():
-                        future.result()
+                for room, thread in list(running.items()):
+                    if not thread.is_alive():
+                        thread.join()
                         del running[room]
                 if self.managed and time.monotonic() >= next_discovery:
                     try:
@@ -1445,10 +1443,14 @@ class Bridge:
                     except (RecoveryConflict, RecoveryUnavailable) as error:
                         trace_event("task.scan_pending", error_type=type(error).__name__)
                     next_discovery = time.monotonic() + 5
-                self.schedule_rooms(executor, running, limit)
+                self.schedule_rooms(running)
                 self.stop.wait(0.2)
+        finally:
+            self.stop.set()
+            for thread in running.values():
+                thread.join()
 
-    def schedule_rooms(self, executor, running, limit):
+    def schedule_rooms(self, running):
         with self.journal.lock:
             pending = list(self.journal.data["events"].items())
         legacy_busy = any(
@@ -1459,7 +1461,7 @@ class Bridge:
         )
         considered = set(running)
         for event_id, record in pending:
-            if self.stop.is_set() or len(running) >= limit:
+            if self.stop.is_set() or (not self.managed and running):
                 break
             event = record["event"]
             room = event["room_id"]
@@ -1471,7 +1473,14 @@ class Bridge:
             legacy = "outbox_before" in record and not record.get("room_workspace")
             if legacy and legacy_busy:
                 continue
-            running[room] = executor.submit(self.process_room, event_id, record)
+            thread = threading.Thread(target=self.process_room, args=(event_id, record))
+            try:
+                thread.start()
+            except RuntimeError as error:
+                trace_event("room.dispatch_deferred", room_id=room, error=str(error))
+                self.stop.wait(2)
+                break  # Leave the durable input queued for the next scan.
+            running[room] = thread
             legacy_busy = legacy_busy or legacy
 
     def process_room(self, event_id, record):
