@@ -1459,6 +1459,13 @@ class Bridge:
             and item["status"] not in {"completed", "superseded"}
             for _, item in pending
         )
+        recovered_by_source = {}
+        if self.managed:
+            for recovery_id, record in pending:
+                event = record["event"]
+                if event.get("recovery") and record["status"] not in {"completed", "superseded"}:
+                    for source_id in event.get("session_source_event_ids", ()):
+                        recovered_by_source[event["room_id"], source_id] = (recovery_id, record)
         considered = set(running)
         for event_id, record in pending:
             if self.stop.is_set() or (not self.managed and running):
@@ -1469,6 +1476,12 @@ class Bridge:
                 continue
             if self.managed and not event.get("recovery") and event_id not in self.managed.available:
                 continue
+            # The retained notification wakes the same Task and cannot be
+            # committed until its canonical execution opens the native session.
+            # Run that execution at the notification's place in the room queue.
+            replacement = recovered_by_source.get((room, event_id))
+            if replacement and event.get("coordination_session", "").startswith("coordination-task:"):
+                event_id, record = replacement
             considered.add(room)
             legacy = "outbox_before" in record and not record.get("room_workspace")
             if legacy and legacy_busy:

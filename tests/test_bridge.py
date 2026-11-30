@@ -71,6 +71,29 @@ class StateTests(unittest.TestCase):
             running["!task"].join(timeout=3)
             self.assertEqual(records["$second"]["status"], "completed")
 
+    def test_assignment_notification_runs_its_recovered_task_before_later_room_work(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bridge = Bridge.__new__(Bridge)
+            bridge.stop = threading.Event()
+            bridge.journal = Journal(Path(directory) / "journal.json")
+            bridge.managed = Mock(available={"$assigned", "$later"})
+            bridge.journal.ingest([
+                {"event_id": "$assigned", "room_id": "!task", "shared_key": "retained",
+                 "coordination_session": "coordination-task:exec-one:delivery-one"},
+                {"event_id": "$later", "room_id": "!task"},
+                {"event_id": "recovery:dev-team/exec-one:1", "room_id": "!task",
+                 "recovery": {"task_id": "exec-one"}, "session_source_event_ids": ["$assigned"]},
+            ], "cursor")
+            records = bridge.journal.data["events"]
+            bridge.process_room = Mock()
+            running = {}
+            bridge.schedule_rooms(running)
+            running["!task"].join(timeout=3)
+            key = "recovery:dev-team/exec-one:1"
+            bridge.process_room.assert_called_once_with(key, records[key])
+            self.assertEqual(records["$assigned"]["status"], "queued")
+            self.assertEqual(records["$later"]["status"], "queued")
+
     def test_manager_skips_completed_source_from_another_runtime_before_native_dispatch(self):
         from agentteams_receipts import Receipts
         with tempfile.TemporaryDirectory() as temporary:
