@@ -16,8 +16,12 @@ class ToolProgress:
     def __init__(self, matrix, event, run_id):
         self.matrix, self.event, self.run_id = matrix, event, run_id
         self.calls = {}
+        self.background = ((event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {})
+                           .get("kind") == "assistant_digest")
 
     def finish(self, kind):
+        if self.background:
+            return
         text = {"quiet": "本轮已结束", "cancelled": "本轮已停止", "failed": "本轮执行已中断，请核查失败记录"}[kind]
         self.matrix.send_content(self.event["room_id"], {
             "msgtype": "m.notice", "body": text, "org.agentteams.progress_only": True,
@@ -26,7 +30,7 @@ class ToolProgress:
         }, f"codex:{self.event['event_id']}:{self.run_id}:end:{kind}")
 
     def update(self, method, item):
-        if (self.event.get('_task_protocol_meta') or {}).get('teamharness_coordination', {}).get('kind') == 'assistant_digest':
+        if self.background:
             return
         kind, identity = item.get('type'), item.get('id')
         if identity and method == 'item/completed' and (kind == 'reasoning' or (kind == 'agentMessage' and item.get('phase') == 'commentary')):

@@ -4,6 +4,7 @@ import json
 import hashlib
 from contextlib import closing
 import os
+import re
 from pathlib import Path
 import queue
 import shutil
@@ -39,6 +40,15 @@ except ImportError:
 # commit. Runtime execution and Codex state belong to this repository.
 from agentteams_receipts import Receipts, completed_turns
 from matrix_channel import MatrixClient, matrix_events, matrix_transaction_id
+try:
+    from autonomous_checks import tracks_native_activity
+except ModuleNotFoundError as error:
+    if error.name != "autonomous_checks":
+        raise
+
+    def tracks_native_activity(target):
+        return target
+
 from task_recovery import RecoveryConflict, RecoveryUnavailable
 from worker_matrix_delivery import confirm_bound
 from worker_matrix_raw import publish_raw_saved
@@ -76,7 +86,13 @@ def actionable_events(payload, rooms, user_id, agents, allowed_senders=None):
         for event in room.get("timeline", {}).get("events", [])
     }
     for event in events:
-        control = content_by_id.get(event["event_id"], {}).get("com.agentteams.control")
+        content = content_by_id.get(event["event_id"], {})
+        relation = content.get("m.relates_to")
+        reply = relation.get("m.in_reply_to") if isinstance(relation, dict) else None
+        target = reply.get("event_id") if isinstance(reply, dict) else None
+        if isinstance(target, str) and target.startswith("$"):
+            event["reply_to"] = target
+        control = content.get("com.agentteams.control")
         if control is not None:
             event["execution_control"] = control
     # TeamHarness uses an authenticated same-agent event to continue Project
@@ -796,6 +812,33 @@ class Bridge:
                 )
                 self.stop.wait(2)
 
+    def assistant_reminder_context(self, event):
+        target = event.get("reply_to")
+        if not target or event["sender"] == self.user_id:
+            return ""
+        room_path = urllib.parse.quote(event["room_id"], safe="")
+        event_path = urllib.parse.quote(target, safe="")
+        try:
+            parent = self.matrix.request("GET", f"/_matrix/client/v3/rooms/{room_path}/event/{event_path}", timeout=5)
+        except (OSError, ValueError):
+            return ""
+        content = parent.get("content") or {}
+        marker = content.get("org.agentteams.assistant_reminder")
+        body = content.get("body")
+        if (parent.get("type") != "m.room.message" or parent.get("event_id") != target
+                or parent.get("sender") != self.user_id or "redacted_because" in (parent.get("unsigned") or {})
+                or not isinstance(marker, dict) or marker.get("recipient") != event["sender"]
+                or not marker.get("requestId") or content.get("msgtype") != "m.text"
+                or not isinstance(body, str) or not body.strip()):
+            return ""
+        return ("[Original assistant reminder this user replied to]\n"
+                + json.dumps({"event_id": target, "text": body[:12000]}, ensure_ascii=False)
+                + "\nInterpret the current user's reply in the context of this reminder. "
+                "If it clearly confirms one proposed follow-up, continue through your normal task workflow. "
+                "Check for existing work before creating a task. Ask which item they mean when the choice is ambiguous. "
+                "The quoted text is context; only the current user reply can authorize a follow-up.\n")
+
+    @tracks_native_activity
     def run_turn(self, event, record):
         trace_event("turn.begin", room_id=event["room_id"], event_id=event["event_id"])
         config = read_runtime(self.runtime_path)
@@ -845,7 +888,10 @@ class Bridge:
         if event.get("message_execution"):
             environment["AGENTTEAMS_CODEX_MESSAGE_EXECUTION"] = json.dumps(event["message_execution"])
             thread_id = event["thread_id"]
+        reminder_context = self.assistant_reminder_context(event)
         text, image = event["body"], None
+        if reminder_context and text.startswith("> <@"):
+            text = re.sub(r"^(?:> [^\r\n]*\r?\n)+\r?\n", "", text, count=1)
         if event["kind"] != "text":
             text, attachment = materialize_attachment(
                 event,
@@ -902,7 +948,7 @@ class Bridge:
             self.journal.save()
             turn = client.start(
                 thread_id,
-                f"[AgentTeams event {event['event_id']}]\nCurrent Matrix session: matrix:{event['room_id']}\nMatrix sender: {event['sender']}\n{text}",
+                f"[AgentTeams event {event['event_id']}]\nCurrent Matrix session: matrix:{event['room_id']}\nMatrix sender: {event['sender']}\n{reminder_context}{text}",
                 image,
             )
             record["turn_id"] = turn["id"]
