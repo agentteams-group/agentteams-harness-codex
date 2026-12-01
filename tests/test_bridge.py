@@ -1,4 +1,5 @@
 import io
+from importlib.util import find_spec
 import os
 from pathlib import Path
 import queue
@@ -223,6 +224,48 @@ class StateTests(unittest.TestCase):
             restored = Journal(bridge.journal.path)
             for index in range(2):
                 self.assertEqual(restored.data["events"][f"$supplement-{index}"]["status"], "completed")
+
+    @unittest.skipUnless(find_spec("group_matrix"), "shared group control protocol unavailable")
+    def test_group_steer_and_stop_use_the_same_native_turn(self):
+        from group_matrix import GroupRun
+
+        with tempfile.TemporaryDirectory() as temporary:
+            bridge = Bridge.__new__(Bridge)
+            bridge.workspace = bridge.home = bridge.plugin = Path(temporary)
+            bridge.runtime_path = Path(temporary) / "runtime.yaml"
+            bridge.runtime_path.write_text("member:\n  runtime: codex\n")
+            bridge.config = {}
+            bridge.journal = Journal(Path(temporary) / "journal.json")
+            bridge.config_lock, bridge.stop = threading.RLock(), threading.Event()
+            bridge.room_turns, bridge.matrix = {}, Mock()
+            bridge.direct_member = Mock(return_value=False)
+            event = {"event_id": "$original", "room_id": "!team:test", "sender": "@human:test", "body": "original",
+                     "kind": "text", "message_execution": {"event_key": "source", "generation": 1}, "thread_id": None}
+            steer = {"action": "steer", "event_id": "$steer", "body": "updated input"}
+            stop = {"action": "stop", "event_id": "$stop"}
+            group = Mock()
+            group.poll.return_value = [steer, stop]
+            with (
+                patch.object(GroupRun, "start", return_value=group),
+                patch("agentteams_codex.bridge.prepare", return_value=("model", "instructions")),
+                patch("agentteams_codex.bridge.prepare_turn", return_value=({"sourceEvent": "$original", "role": "worker"}, "", None)),
+                patch("agentteams_codex.bridge.require_hooks"),
+                patch("agentteams_codex.bridge.saved_message", return_value=True),
+                patch("agentteams_codex.bridge.Client") as factory,
+            ):
+                client = factory.return_value.__enter__.return_value
+                client.open_thread.return_value = {"id": "thread-1", "turns": []}
+                client.start.return_value = {"id": "turn-1"}
+                client.next_event.return_value = {"method": "turn/completed", "params": {
+                    "turn": {"id": "turn-1", "status": "interrupted"}}}
+                bridge.run_turn(event, {"status": "queued"})
+            self.assertEqual([call.args for call in client.control.call_args_list], [
+                ("turn/steer", "thread-1", "turn-1", "[Matrix $steer]\nupdated input"),
+                ("turn/interrupt", "thread-1", "turn-1"),
+            ])
+            client.start.assert_called_once()
+            self.assertEqual([call.args[:2] for call in group.settle.call_args_list], [(steer, "accepted"), (stop, "stopped")])
+            group.close.assert_called_once_with("stopped")
 
     def test_only_valid_cross_session_self_trigger_bypasses_self_filter(self):
         event = {

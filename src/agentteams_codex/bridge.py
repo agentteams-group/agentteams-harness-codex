@@ -3,6 +3,7 @@
 import json
 import hashlib
 from contextlib import closing
+from importlib.util import find_spec
 import os
 from pathlib import Path
 import queue
@@ -915,8 +916,16 @@ class Bridge:
             pending_requests = room_turn["pending_requests"]
             direct = self.direct_member(event)
             record["direct"] = direct
+            group = None
+            group_stop = None
+            group_inputs = []
             if direct:
                 self.execution_status(event, "running")
+            elif (event.get("message_execution") and not event.get("recovery")
+                    and not event.get("coordination_session") and find_spec("group_matrix")):
+                from group_matrix import GroupRun
+                group = GroupRun.start("codex", event["room_id"], event["sender"], run_id(event),
+                                       request=lambda *args: self.matrix.request(*args, timeout=5))
             redirects = []
             terminal = None
             self.journal.save()
@@ -933,6 +942,25 @@ class Bridge:
                     if deadline is not None and time.monotonic() > deadline:
                         client.control("turn/interrupt", thread_id, turn["id"])
                         raise TimeoutError("Codex task timed out")
+                    if group:
+                        for control in group.poll():
+                            if group_stop:
+                                group.settle(control, "rejected", "run_ending")
+                                continue
+                            try:
+                                if control["action"] == "steer":
+                                    text = f"[Matrix {control['event_id']}]\n{control['body']}"
+                                    client.control("turn/steer", thread_id, turn["id"], text)
+                                    group_inputs.append((control, text))
+                                else:
+                                    client.control("turn/interrupt", thread_id, turn["id"])
+                                    group_stop = control
+                            except CodexError:
+                                group.settle(control, "rejected", "native_control_rejected")
+                        for control, text in group_inputs[:]:
+                            if saved_message(self.home, thread_id, "user", text):
+                                group.settle(control, "accepted")
+                                group_inputs.remove((control, text))
                     while not controls.empty():
                         source, verb, argument, target_thread, target_turn = (
                             controls.get_nowait()
@@ -1185,6 +1213,16 @@ class Bridge:
                 raise InterruptedError("Worker is shutting down")
             finally:
                 state = (terminal or {}).get("status")
+                if group:
+                    for control, text in group_inputs:
+                        if saved_message(self.home, thread_id, "user", text):
+                            group.settle(control, "accepted")
+                        elif terminal:
+                            group.settle(control, "rejected", "run_ended")
+                    if group_stop and terminal:
+                        group.settle(group_stop, "stopped" if state == "interrupted" else "rejected",
+                                     "" if state == "interrupted" else "run_ended")
+                    group.close({"completed": "completed", "interrupted": "stopped"}.get(state, "failed"))
                 try:
                     tool_progress.finish("quiet" if state == "completed" else "cancelled" if state == "interrupted" else "failed")
                 except Exception as error:
