@@ -39,6 +39,15 @@ except ImportError:
 # commit. Runtime execution and Codex state belong to this repository.
 from agentteams_receipts import Receipts, completed_turns
 from matrix_channel import MatrixClient, matrix_events, matrix_transaction_id
+try:
+    from autonomous_checks import tracks_native_activity
+except ModuleNotFoundError as error:
+    if error.name != "autonomous_checks":
+        raise
+
+    def tracks_native_activity(target):
+        return target
+
 from task_recovery import RecoveryConflict, RecoveryUnavailable
 from worker_matrix_delivery import confirm_bound
 from worker_matrix_raw import publish_raw_saved
@@ -796,6 +805,7 @@ class Bridge:
                 )
                 self.stop.wait(2)
 
+    @tracks_native_activity
     def run_turn(self, event, record):
         trace_event("turn.begin", room_id=event["room_id"], event_id=event["event_id"])
         config = read_runtime(self.runtime_path)
