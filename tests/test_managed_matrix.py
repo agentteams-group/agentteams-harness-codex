@@ -231,6 +231,31 @@ class ManagedTests(unittest.TestCase):
             managed.poll()
             self.assertEqual([call.args[2]["status"] for call in replacement.request.call_args_list], ["received", "read"])
 
+    def test_schedule_announces_each_pending_event_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bridge = Mock()
+            bridge.journal = Journal(Path(directory) / "codex.json")
+            managed = ManagedMatrix.__new__(ManagedMatrix)
+            managed.bridge = bridge
+            event = {"room_id": "!r:test", "event_id": "$new", "kind": "text", "body": "text"}
+            shared = {**event, "shared_key": matrix_event_key(event["room_id"], event["event_id"])}
+            self.assertEqual(managed.schedule([shared]), [shared])
+            self.assertEqual(managed.schedule([shared]), [])
+            self.assertEqual(Journal(bridge.journal.path).data["events"]["$new"]["status"], "queued")
+
+    def test_schedule_reannounces_a_replaced_legacy_record(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bridge = Mock()
+            bridge.journal = Journal(Path(directory) / "codex.json")
+            managed = ManagedMatrix.__new__(ManagedMatrix)
+            managed.bridge = bridge
+            event = {"room_id": "!r:test", "event_id": "$old", "kind": "text", "body": "text"}
+            bridge.journal.ingest([event], "cursor")
+            bridge.journal.data["events"]["$old"]["status"] = "running"
+            shared = {**event, "shared_key": matrix_event_key(event["room_id"], event["event_id"])}
+            self.assertEqual(managed.schedule([shared]), [shared])
+            self.assertEqual(bridge.journal.data["events"]["$old"]["legacy_status"], "running")
+
     def test_private_admission_needs_verification_before_new_work(self):
         with tempfile.TemporaryDirectory() as directory:
             bridge = Mock()
