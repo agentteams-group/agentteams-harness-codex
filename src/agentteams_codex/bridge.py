@@ -413,6 +413,25 @@ class Bridge:
             return True
         return False
 
+    def report_unverified_task(self, task, team):
+        if task["status"] != "in_progress" or not task.get("task_plan_id"):
+            return False
+        operation = (task["execution"].get("checkpoint") or {}).get("operation") or {}
+        if operation.get("state") != "started":
+            return False
+        names = ", ".join(call["name"] for call in json.loads(operation.get("evidence") or "[]"))
+        summary = f"The outcome of {names or 'a prior tool call'} requires verification before the work can continue."
+        task_id = task["task_id"]
+        result = common(self.plugin, "task_cli").run({
+            "action": "submit", "taskId": task_id, "team": team, "status": "BLOCKED", "summary": summary,
+        })
+        receipt = common(self.plugin, "task_receipt").task_receipt(result, task_id, "submit")
+        if receipt is None or result["task"].get("resultStatus") != "BLOCKED":
+            return False
+        trace_event("task.recovery.blocker_submitted", team_id=team, task_id=task_id,
+                    operation_id=operation["id"], generation=task["execution"]["generation"])
+        return True
+
     def recover_tasks(self, only_task=None, busy_rooms=()):
         from task_recovery import Recovery, enabled
         if not enabled() or self.config.get("member", {}).get("role") == "manager":
@@ -437,6 +456,8 @@ class Bridge:
             execution = task["execution"]
             if execution["state"] == "needs_verification":
                 if self.recover_denied_tool(recovery, task, team):
+                    continue
+                if self.report_unverified_task(task, team):
                     continue
                 trace_event("task.recovery.verify", team_id=team, task_id=task_id, generation=execution["generation"])
                 continue
