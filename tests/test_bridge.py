@@ -227,6 +227,13 @@ class StateTests(unittest.TestCase):
 
     @unittest.skipUnless(find_spec("group_matrix"), "shared group control protocol unavailable")
     def test_group_steer_and_stop_use_the_same_native_turn(self):
+        self.exercise_advertised_controls()
+
+    @unittest.skipUnless(find_spec("group_matrix"), "shared group control protocol unavailable")
+    def test_task_room_stop_reports_blocked_after_the_native_turn_is_interrupted(self):
+        self.exercise_advertised_controls(task={"task_id": "exec-1", "team_id": "team", "generation": 2})
+
+    def exercise_advertised_controls(self, task=None):
         from group_matrix import GroupRun
 
         with tempfile.TemporaryDirectory() as temporary:
@@ -241,12 +248,17 @@ class StateTests(unittest.TestCase):
             bridge.direct_member = Mock(return_value=False)
             event = {"event_id": "$original", "room_id": "!team:test", "sender": "@human:test", "body": "original",
                      "kind": "text", "message_execution": {"event_key": "source", "generation": 1}, "thread_id": None}
+            if task:
+                event.pop("message_execution")
+                event.update(recovery=task, coordination_session="recovery:team/exec-1", room_id="!task:test")
+            report = Mock(return_value=True)
+            bridge.report_interrupted_task = report
             steer = {"action": "steer", "event_id": "$steer", "body": "updated input"}
             stop = {"action": "stop", "event_id": "$stop"}
             group = Mock()
             group.poll.return_value = [steer, stop]
             with (
-                patch.object(GroupRun, "start", return_value=group),
+                patch.object(GroupRun, "start", return_value=group) as advertise,
                 patch("agentteams_codex.bridge.prepare", return_value=("model", "instructions")),
                 patch("agentteams_codex.bridge.prepare_turn", return_value=({"sourceEvent": "$original", "role": "worker"}, "", None)),
                 patch("agentteams_codex.bridge.require_hooks"),
@@ -258,7 +270,8 @@ class StateTests(unittest.TestCase):
                 client.start.return_value = {"id": "turn-1"}
                 client.next_event.return_value = {"method": "turn/completed", "params": {
                     "turn": {"id": "turn-1", "status": "interrupted"}}}
-                bridge.run_turn(event, {"status": "queued"})
+                record = {"status": "queued"}
+                bridge.run_turn(event, record)
             self.assertEqual([call.args for call in client.control.call_args_list], [
                 ("turn/steer", "thread-1", "turn-1", "[Matrix $steer]\nupdated input"),
                 ("turn/interrupt", "thread-1", "turn-1"),
@@ -266,6 +279,12 @@ class StateTests(unittest.TestCase):
             client.start.assert_called_once()
             self.assertEqual([call.args[:2] for call in group.settle.call_args_list], [(steer, "accepted"), (stop, "stopped")])
             group.close.assert_called_once_with("stopped")
+            if task:
+                self.assertEqual(advertise.call_args.kwargs["task"], task)
+                report.assert_called_once_with(task)
+                self.assertTrue(record["task_result_delivered"])
+            else:
+                report.assert_not_called()
 
     def test_only_valid_cross_session_self_trigger_bypasses_self_filter(self):
         event = {

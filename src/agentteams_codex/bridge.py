@@ -840,6 +840,15 @@ class Bridge:
                 "The quoted text is context; only the current user reply can authorize a follow-up.\n")
 
     @tracks_native_activity
+    def report_interrupted_task(self, identity):
+        task_id = identity["task_id"]
+        result = common(self.plugin, "task_cli").run({
+            "action": "submit", "taskId": task_id, "team": identity["team_id"],
+            "status": "BLOCKED", "summary": "An authorized operator stopped the current execution.",
+        })
+        receipt = common(self.plugin, "task_receipt").task_receipt(result, task_id, "submit")
+        return receipt is not None and result["task"].get("resultStatus") == "BLOCKED"
+
     def run_turn(self, event, record):
         trace_event("turn.begin", room_id=event["room_id"], event_id=event["event_id"])
         config = read_runtime(self.runtime_path)
@@ -965,6 +974,9 @@ class Bridge:
             group = None
             group_stop = None
             group_inputs = []
+            task_identity = event.get("recovery")
+            advertise_task = bool(task_identity and not direct and find_spec("group_matrix"))
+            next_task_advertisement = 0.0
             if direct:
                 self.execution_status(event, "running")
             elif (event.get("message_execution") and not event.get("recovery")
@@ -988,6 +1000,12 @@ class Bridge:
                     if deadline is not None and time.monotonic() > deadline:
                         client.control("turn/interrupt", thread_id, turn["id"])
                         raise TimeoutError("Codex task timed out")
+                    if advertise_task and not group and time.monotonic() >= next_task_advertisement:
+                        from group_matrix import GroupRun
+                        next_task_advertisement = time.monotonic() + 2
+                        group = GroupRun.start("codex", event["room_id"], event["sender"], run_id(event),
+                                               task=task_identity,
+                                               request=lambda *args: self.matrix.request(*args, timeout=5))
                     if group:
                         for control in group.poll():
                             if group_stop:
@@ -1242,6 +1260,14 @@ class Bridge:
                             )
                         if terminal["status"] == "interrupted":
                             record["stopped"] = True
+                            if group_stop and task_identity:
+                                record["task_stop_pending"] = True
+                                self.journal.save()
+                                if not self.report_interrupted_task(task_identity):
+                                    raise CodexError("Interrupted Task report could not be confirmed")
+                                record.pop("task_stop_pending", None)
+                                record["task_result_delivered"] = True
+                                self.journal.save()
                             if redirects:
                                 combined = "继续原任务，保留已有工具结果，不要重复已完成的操作。\n" + event["body"]
                                 for source in redirects:
@@ -1266,8 +1292,11 @@ class Bridge:
                         elif terminal:
                             group.settle(control, "rejected", "run_ended")
                     if group_stop and terminal:
-                        group.settle(group_stop, "stopped" if state == "interrupted" else "rejected",
-                                     "" if state == "interrupted" else "run_ended")
+                        if record.get("task_stop_pending"):
+                            group.settle(group_stop, "rejected", "task_report_unconfirmed")
+                        else:
+                            group.settle(group_stop, "stopped" if state == "interrupted" else "rejected",
+                                         "" if state == "interrupted" else "run_ended")
                     group.close({"completed": "completed", "interrupted": "stopped"}.get(state, "failed"))
                 try:
                     tool_progress.finish("quiet" if state == "completed" else "cancelled" if state == "interrupted" else "failed")
@@ -1443,6 +1472,13 @@ class Bridge:
         if cp.get("delivery") != "pending":
             if execution["state"] != "active":
                 raise RecoveryConflict("Codex Task execution is not active")
+            if record.get("task_stop_pending"):
+                if not self.report_interrupted_task(identity):
+                    raise CodexError("Interrupted Task report could not be confirmed")
+                record.pop("task_stop_pending", None)
+                record["status"] = "completed"
+                self.journal.save()
+                return
             if record.get("status") == "running":
                 # The synchronous native turn has already returned or failed.
                 # Core releases only settled progress; uncertain tools remain
