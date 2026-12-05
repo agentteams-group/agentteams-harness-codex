@@ -263,6 +263,8 @@ class StateTests(unittest.TestCase):
                 patch("agentteams_codex.bridge.prepare_turn", return_value=({"sourceEvent": "$original", "role": "worker"}, "", None)),
                 patch("agentteams_codex.bridge.require_hooks"),
                 patch("agentteams_codex.bridge.saved_message", return_value=True),
+                patch("agentteams_codex.bridge.NativeScope.require_admitted",
+                      side_effect=RuntimeError("unverified interrupted tool") if task else None) as admission,
                 patch("agentteams_codex.bridge.Client") as factory,
             ):
                 client = factory.return_value.__enter__.return_value
@@ -280,10 +282,12 @@ class StateTests(unittest.TestCase):
             self.assertEqual([call.args[:2] for call in group.settle.call_args_list], [(steer, "accepted"), (stop, "stopped")])
             group.close.assert_called_once_with("stopped")
             if task:
+                admission.assert_not_called()
                 self.assertEqual(advertise.call_args.kwargs["task"], task)
                 report.assert_called_once_with(task)
                 self.assertTrue(record["task_result_delivered"])
             else:
+                admission.assert_called_once()
                 report.assert_not_called()
 
     def test_only_valid_cross_session_self_trigger_bypasses_self_filter(self):
