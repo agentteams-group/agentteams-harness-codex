@@ -18,6 +18,27 @@ from worker_matrix_state import matrix_event_key
 
 
 class ManagedTests(unittest.TestCase):
+    def test_recovered_turn_refreshes_missing_membership_without_bypassing_matrix(self):
+        room = "!new-task:test"
+        event = {"room_id": room, "recovery": {"task_id": "task", "team_id": "team"}}
+        for current in ([], [room]):
+            with self.subTest(joined=bool(current)):
+                managed = ManagedMatrix.__new__(ManagedMatrix)
+                managed.joined = {"!other:test"}
+                managed.bridge = Mock(rooms={})
+                managed.bridge.matrix.request.return_value = {"joined_rooms": current}
+                managed.matrix = Mock()
+                managed.matrix.load.return_value = {"state": {"pending": []}}
+                if current:
+                    managed.commit_for_turn(Mock(), "thread", event)
+                    managed.matrix.load.assert_called_once_with()
+                    self.assertEqual(managed.bridge.rooms[room], "team")
+                else:
+                    with self.assertRaisesRegex(RecoveryConflict, "left the Matrix room"):
+                        managed.commit_for_turn(Mock(), "thread", event)
+                    managed.matrix.load.assert_not_called()
+                managed.bridge.matrix.request.assert_called_once_with("GET", "/_matrix/client/v3/joined_rooms")
+
     def test_joined_task_room_survives_runtime_room_cache_refresh(self):
         managed = ManagedMatrix.__new__(ManagedMatrix)
         managed.joined = {"!task:test"}

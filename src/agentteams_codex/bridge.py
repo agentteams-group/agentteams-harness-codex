@@ -413,6 +413,25 @@ class Bridge:
             return True
         return False
 
+    def report_unverified_task(self, task, team):
+        if task["status"] != "in_progress" or not task.get("task_plan_id"):
+            return False
+        operation = (task["execution"].get("checkpoint") or {}).get("operation") or {}
+        if operation.get("state") != "started":
+            return False
+        names = ", ".join(call["name"] for call in json.loads(operation.get("evidence") or "[]"))
+        summary = f"The outcome of {names or 'a prior tool call'} requires verification before the work can continue."
+        task_id = task["task_id"]
+        result = common(self.plugin, "task_cli").run({
+            "action": "submit", "taskId": task_id, "team": team, "status": "BLOCKED", "summary": summary,
+        })
+        receipt = common(self.plugin, "task_receipt").task_receipt(result, task_id, "submit")
+        if receipt is None or result["task"].get("resultStatus") != "BLOCKED":
+            return False
+        trace_event("task.recovery.blocker_submitted", team_id=team, task_id=task_id,
+                    operation_id=operation["id"], generation=task["execution"]["generation"])
+        return True
+
     def recover_tasks(self, only_task=None, busy_rooms=()):
         from task_recovery import Recovery, enabled
         if not enabled() or self.config.get("member", {}).get("role") == "manager":
@@ -437,6 +456,8 @@ class Bridge:
             execution = task["execution"]
             if execution["state"] == "needs_verification":
                 if self.recover_denied_tool(recovery, task, team):
+                    continue
+                if self.report_unverified_task(task, team):
                     continue
                 trace_event("task.recovery.verify", team_id=team, task_id=task_id, generation=execution["generation"])
                 continue
@@ -1254,7 +1275,12 @@ class Bridge:
                                 self.journal.save()
                             return "Codex execution was cancelled."
                         error = terminal.get("error") or {}
-                        raise CodexError(error.get("message", "Codex turn failed"))
+                        info = error.get("codexErrorInfo")
+                        retry_failure = info.get("responseTooManyFailedAttempts") if isinstance(info, dict) else None
+                        raise CodexError(
+                            error.get("message", "Codex turn failed"),
+                            http_status=retry_failure.get("httpStatusCode") if retry_failure else None,
+                        )
                 client.control("turn/interrupt", thread_id, turn["id"])
                 raise InterruptedError("Worker is shutting down")
             finally:
@@ -1567,6 +1593,8 @@ class Bridge:
             if replacement and event.get("coordination_session", "").startswith("coordination-task:"):
                 event_id, record = replacement
             considered.add(room)
+            if record.get("model_retry_at", 0) > time.time():
+                continue
             legacy = "outbox_before" in record and not record.get("room_workspace")
             if legacy and legacy_busy:
                 continue
@@ -1583,9 +1611,15 @@ class Bridge:
     def process_room(self, event_id, record):
         try:
             self.process(event_id, record)
+            record.pop("model_retry_at", None)
         except Exception as error:
             detail = error.stderr if isinstance(error, subprocess.CalledProcessError) and error.stderr else str(error)
             trace_event("delivery.failed", event_id=event_id, error_type=type(error).__name__, error=detail[:4096])
+            if isinstance(error, CodexError) and error.http_status == 429:
+                record["model_retry_at"] = time.time() + 30
+                self.journal.save()
+                trace_event("model.retry_deferred", event_id=event_id, http_status=429, retry_delay_seconds=30)
+                return
             print(f"[agentteams-codex] delivery pending: {type(error).__name__}", flush=True)
             self.stop.wait(2)
 

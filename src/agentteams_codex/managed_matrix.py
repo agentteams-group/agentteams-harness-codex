@@ -35,21 +35,27 @@ class ManagedMatrix:
         self.raw = RawWorkerSync(self.matrix, bridge.matrix, bridge.user_id, self.classify, self.observe,
                                  event_types=("m.room.message", "org.agentteams.coordination"))
 
+    def refresh_membership(self):
+        bridge = self.bridge
+        joined = set(bridge.matrix.request("GET", "/_matrix/client/v3/joined_rooms")["joined_rooms"])
+        for room in joined:
+            bridge.rooms.setdefault(room, "team")
+        self.joined = joined
+        return joined
+
     def observe(self, payload):
         bridge = self.bridge
         dm = bridge.config.get("matrix", {}).get("transport", {}).get("dm") or {}
         direct_senders = set(dm.get("allowFrom") or []) if dm.get("policy") != "disabled" else set()
         bridge.join_invites(payload, bridge.agent_ids | direct_senders | {bridge.config.get("team", {}).get("admin", {}).get("matrixUserId", "")})
-        self.joined = set(bridge.matrix.request("GET", "/_matrix/client/v3/joined_rooms")["joined_rooms"])
-        for room in self.joined:
-            bridge.rooms.setdefault(room, "team")
+        joined = self.refresh_membership()
         for room, data in payload.get("rooms", {}).get("join", {}).items():
-            if room not in self.joined:
+            if room not in joined:
                 continue
             for event in data.get("timeline", {}).get("events", []):
                 if event.get("type") == "m.room.message" and event.get("sender") != bridge.user_id:
                     self.receipts.enqueue(room, event.get("event_id", ""), "received")
-        return self.joined
+        return joined
 
     def event(self, room, raw):
         if room not in self.joined:
@@ -181,7 +187,9 @@ class ManagedMatrix:
     def commit_for_turn(self, client, thread_id, event, *, active_turn_id=None):
         matrix = self.matrix
         room = event["room_id"]
-        if room not in self.joined:
+        # Controller recovery can discover newly assigned work while Matrix
+        # sync is still processing earlier rooms.
+        if room not in self.joined and room not in self.refresh_membership():
             raise RecoveryConflict("Worker left the Matrix room")
         work = event.get("recovery")
         if work:

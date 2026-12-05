@@ -95,6 +95,36 @@ class StateTests(unittest.TestCase):
             self.assertEqual(records["$assigned"]["status"], "queued")
             self.assertEqual(records["$later"]["status"], "queued")
 
+    def test_rate_limited_turn_defers_its_room_and_keeps_the_same_input(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bridge = Bridge.__new__(Bridge)
+            bridge.stop = threading.Event()
+            bridge.journal = Journal(Path(directory) / "journal.json")
+            bridge.managed = Mock(available={"$first", "$later", "$other"})
+            bridge.journal.ingest([
+                {"event_id": "$first", "room_id": "!task"},
+                {"event_id": "$later", "room_id": "!task"},
+                {"event_id": "$other", "room_id": "!other"},
+            ], "cursor")
+            records = bridge.journal.data["events"]
+            bridge.process = Mock(side_effect=CodexError("rate limited", http_status=429))
+
+            with patch("agentteams_codex.bridge.time.time", return_value=100):
+                bridge.process_room("$first", records["$first"])
+                saved = Journal(bridge.journal.path).data["events"]["$first"]
+                self.assertEqual(saved["status"], "queued")
+                self.assertEqual(saved["model_retry_at"], 130)
+                bridge.process_room = Mock()
+                running = {}
+                bridge.schedule_rooms(running)
+                running["!other"].join(timeout=3)
+                bridge.process_room.assert_called_once_with("$other", records["$other"])
+
+            with patch("agentteams_codex.bridge.time.time", return_value=130):
+                bridge.schedule_rooms(running)
+                running["!task"].join(timeout=3)
+                bridge.process_room.assert_called_with("$first", records["$first"])
+
     def test_manager_skips_completed_source_from_another_runtime_before_native_dispatch(self):
         from agentteams_receipts import Receipts
         with tempfile.TemporaryDirectory() as temporary:
