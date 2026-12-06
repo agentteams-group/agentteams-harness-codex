@@ -419,7 +419,7 @@ class StateTests(unittest.TestCase):
             bridge.agent_ids = set()
             bridge.user_id = "@worker:matrix"
             bridge.run_turn = Mock(return_value="completed result")
-            bridge.persist_codex = Mock()
+            bridge.persist_codex = Mock(side_effect=[OSError("temporary checkpoint failure"), None])
             event = {
                 "event_id": "$one",
                 "room_id": "!room:matrix",
@@ -431,6 +431,10 @@ class StateTests(unittest.TestCase):
             record = bridge.journal.data["events"]["$one"]
             with self.assertRaises(OSError):
                 bridge.process("$one", record)
+            bridge.journal = Journal(bridge.journal.path)
+            record = bridge.journal.data["events"]["$one"]
+            with self.assertRaises(OSError):
+                bridge.process("$one", record)
             bridge.process("$one", record)
             bridge.run_turn.assert_called_once()
             self.assertEqual(record["status"], "completed")
@@ -438,6 +442,32 @@ class StateTests(unittest.TestCase):
                 bridge.matrix.send_content.call_args_list[0],
                 bridge.matrix.send_content.call_args_list[1],
             )
+
+    def test_private_message_stops_after_interrupted_attempts_and_allows_the_next(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
+            bridge = Bridge.__new__(Bridge)
+            bridge.name = "manager"
+            bridge.workspace = Path(temporary)
+            bridge.journal = Journal(bridge.workspace / "journal.json")
+            bridge.matrix = Mock()
+            bridge.matrix.send_content.side_effect = ["$failure", "$next-reply"]
+            bridge.agent_ids = set()
+            bridge.user_id = "@manager:matrix"
+            bridge.run_turn = Mock(side_effect=[KeyboardInterrupt] * 4 + ["next reply"])
+            bridge.persist_codex = Mock()
+            event = {"event_id": "$dm", "room_id": "!private:matrix", "sender": "@human:matrix", "body": "hello"}
+            next_event = {**event, "event_id": "$next"}
+            bridge.journal.ingest([event, next_event], "cursor")
+            for _ in range(4):
+                with self.assertRaises(KeyboardInterrupt):
+                    bridge.process("$dm", bridge.journal.data["events"]["$dm"])
+                bridge.journal = Journal(bridge.journal.path)
+
+            bridge.process("$dm", bridge.journal.data["events"]["$dm"])
+            self.assertEqual(bridge.run_turn.call_count, 4)
+            self.assertIn("已停止重试", bridge.matrix.send_content.call_args.args[1]["body"])
+            bridge.process("$next", bridge.journal.data["events"]["$next"])
+            self.assertEqual(bridge.matrix.send_content.call_args.args[1]["body"], "next reply")
 
     def test_verified_private_peer_can_steer_a_self_originated_turn(self):
         bridge = Bridge.__new__(Bridge)
