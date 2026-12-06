@@ -31,6 +31,7 @@ from .config import managed_worker, native_approval_policy, prepare, read_runtim
 from .task_protocol import CONTEXT_ENV, prepare_turn, delivery_context, common
 from .native_telemetry import trace_attributes, turn_config_args
 from .mcp_approvals import automatic_native_response, automatic_response, is_tool_approval, decision as mcp_decision
+
 try:
     from runtime_observability import event as trace_event
 except ImportError:
@@ -69,6 +70,8 @@ from matrix_bridge import (
     manager_allowed_senders,
     discover_manager_rooms,
 )
+
+MAX_STANDALONE_ATTEMPTS = 4
 
 
 def actionable_events(payload, rooms, user_id, agents, allowed_senders=None):
@@ -1413,20 +1416,36 @@ class Bridge:
         if event.get("shared_key") and getattr(self, "managed", None):
             return self.managed.message_turn(record)
         if "answer" not in record:
-            record.setdefault("outbox_before", snapshot_outbox(self.workspace))
+            attempts = record.get("turn_attempts", 0)
+            if attempts >= MAX_STANDALONE_ATTEMPTS:
+                record.update(answer="处理失败：多次尝试后仍未完成，已停止重试。", error="retry_limit", outputs=[])
+            else:
+                if "outbox_before" not in record:
+                    record["outbox_before"] = snapshot_outbox(self.workspace)
+                record["turn_attempts"] = attempts + 1
+                self.journal.save()
+                try:
+                    record["answer"] = self.run_turn(event, record)
+                except Exception as error:
+                    trace_event("turn.failed", event_id=event_id, error_type=type(error).__name__, error=str(error)[:4096])
+                    record["answer"] = f"Codex execution failed ({type(error).__name__}): {error}"
+                    record["error"] = type(error).__name__
             self.journal.save()
+        if "outputs" not in record:
             try:
-                answer = self.run_turn(event, record)
+                self.persist_codex()
+                outputs = changed_outbox_files(self.workspace, record["outbox_before"])
+                sync_output_paths(self.name, self.workspace, outputs)
             except Exception as error:
-                # Preserve the terminal error, so Matrix delivery retries do not
-                # execute the model/tool turn again.
-                trace_event("turn.failed", event_id=event_id, error_type=type(error).__name__, error=str(error)[:4096])
-                answer = f"Codex execution failed ({type(error).__name__}): {error}"
+                attempts = record.get("result_staging_failures", 0) + 1
+                record["result_staging_failures"] = attempts
+                if attempts < MAX_STANDALONE_ATTEMPTS:
+                    self.journal.save()
+                    raise
+                record["answer"] = "处理失败：多次尝试后仍无法保存结果，已停止重试。"
                 record["error"] = type(error).__name__
-            self.persist_codex()
-            outputs = changed_outbox_files(self.workspace, record["outbox_before"])
-            sync_output_paths(self.name, self.workspace, outputs)
-            record.update(answer=answer, outputs=outputs, status="answer_ready")
+                outputs = []
+            record.update(outputs=outputs, status="answer_ready")
             self.journal.save()
         restore_output_paths(self.name, self.workspace, record["outputs"])
         if (event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {}).get("kind") == "assistant_digest":
