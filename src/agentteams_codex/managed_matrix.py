@@ -19,6 +19,7 @@ from .tool_progress import run_id
 from worker_sessions import WorkerSessions
 from worker_matrix_state import WorkerMatrix, matrix_event_key
 
+from .admission import NativeAdmissionBlocked
 from .native_input import commit_source, rollout_digest, rollout_path
 from .task_protocol import InactiveTaskPhase
 
@@ -335,6 +336,11 @@ class ManagedMatrix:
                 self.bridge.journal.save()
             try:
                 answer = self.bridge.run_turn(current, record)
+            except NativeAdmissionBlocked:
+                record.pop("task_presentation", None)
+                record["native_admission_failed"] = True
+                self.bridge.journal.save()
+                claim = matrix.message_save_reply(identity, "处理失败：此前的任务操作尚需核验，本轮已停止。后续消息可以继续处理。")
             except InactiveTaskPhase:
                 # The Controller's phase receipt is terminal. Retire this
                 # admitted input instead of retrying it ahead of new work.
@@ -342,21 +348,22 @@ class ManagedMatrix:
                 record["status"] = "superseded"
                 self.bridge.journal.save()
                 return
-            self.bridge.persist_codex()
-            if record.get("stopped"):
-                matrix.message_cancel(identity)
-                record["status"] = "completed"
-                self.bridge.journal.save()
-                if record.get("direct"):
-                    self.bridge.execution_status(event, "stopped")
-                return
-            if (event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {}).get("kind") == "assistant_digest":
-                matrix.message_cancel(identity)
-                record["status"] = "completed"
-                self.bridge.journal.save()
-                return
-            outputs = changed_outbox_files(workspace, record["outbox_before"])
-            claim = self.save_outputs(identity, event, answer, outputs, workspace=workspace)
+            else:
+                self.bridge.persist_codex()
+                if record.get("stopped"):
+                    matrix.message_cancel(identity)
+                    record["status"] = "completed"
+                    self.bridge.journal.save()
+                    if record.get("direct"):
+                        self.bridge.execution_status(event, "stopped")
+                    return
+                if (event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {}).get("kind") == "assistant_digest":
+                    matrix.message_cancel(identity)
+                    record["status"] = "completed"
+                    self.bridge.journal.save()
+                    return
+                outputs = changed_outbox_files(workspace, record["outbox_before"])
+                claim = self.save_outputs(identity, event, answer, outputs, workspace=workspace)
         if claim["recovery"] != "deliver":
             return
         if (event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {}).get("kind") == "assistant_digest":
@@ -397,7 +404,7 @@ class ManagedMatrix:
             mentions = sorted(set(mentions) | {sender})
         if source:
             content["com.agentteams.auto_source_mention"] = True
-        if event.get("coordination_session"):
+        if event.get("coordination_session") and not record.get("native_admission_failed"):
             content["org.agentteams.progress_only"] = True
         elif mentions:
             content["m.mentions"] = {"user_ids": mentions}
