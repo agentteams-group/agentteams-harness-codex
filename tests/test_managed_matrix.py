@@ -309,6 +309,38 @@ class ManagedTests(unittest.TestCase):
 
 
 class InactivePhaseTests(unittest.TestCase):
+    def test_unverified_coordination_input_sends_one_failure_without_repeating_inference(self):
+        from agentteams_codex.admission import NativeAdmissionBlocked
+        managed = ManagedMatrix.__new__(ManagedMatrix)
+        managed.matrix = matrix = Mock()
+        identity = {'generation': 3}
+        matrix.message.return_value = {'recovery': 'resume'}
+        resumed = {'identity': identity, 'recovery': 'resume', 'execution': {'checkpoint': {}},
+                   'checkpoint_digest': 'digest', 'input': {'room_id': '!old:test', 'event_id': '$old'}}
+        delivering = {'identity': identity, 'recovery': 'deliver', 'execution': {'checkpoint': {}},
+                      'saved_result': '处理失败：此前的任务操作尚需核验，本轮已停止。后续消息可以继续处理。'}
+        matrix.message_claim.side_effect = [resumed, {**delivering, 'recovery': 'done'}]
+        matrix.message_save_reply.return_value = delivering
+        managed.bridge = bridge = Mock(workspace=Path('/tmp'), user_id='@leader:test', agent_ids=set(), rooms={}, config={})
+        bridge.run_turn.side_effect = NativeAdmissionBlocked('unknown review')
+        record = {'event': {'shared_key': 'key', 'room_id': '!old:test', 'event_id': '$old',
+                           'sender': '@browser:test', 'body': 'old notification', 'coordination_session': 'review-1'},
+                  'outbox_before': [], 'task_presentation': ''}
+        sessions = Mock()
+        sessions.load.return_value = {'generation': 3, 'checkpoint_digest': 'digest', 'config_generation': 1}
+        sessions.usable.return_value = False
+        with patch('agentteams_codex.managed_matrix.WorkerSessions', return_value=sessions), \
+             patch('agentteams_codex.managed_matrix.rollout_digest', return_value=None), \
+             patch('agentteams_codex.managed_matrix.requires_room_history', return_value=False), \
+             patch('agentteams_codex.managed_matrix.publish_raw_saved', return_value='$failure') as send:
+            managed.message_turn(record)
+            managed.message_turn(record)
+        bridge.run_turn.assert_called_once()
+        matrix.message_save_reply.assert_called_once_with(identity, delivering['saved_result'])
+        matrix.message_delivered.assert_called_once_with(identity, '$failure')
+        send.assert_called_once()
+        self.assertNotIn('org.agentteams.progress_only', send.call_args.kwargs['content'])
+
     def test_retired_phase_retires_input_without_model_delivery_or_retry(self):
         from agentteams_codex.task_protocol import InactiveTaskPhase
         managed = ManagedMatrix.__new__(ManagedMatrix)

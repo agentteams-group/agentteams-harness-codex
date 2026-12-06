@@ -15,6 +15,10 @@ REGISTRATION = {'origin': 'agentteams.common.task_native',
                 'entrypoint': '/opt/agentteams/plugins/teamharness/mcp/common/task_native.py'}
 
 
+class NativeAdmissionBlocked(RuntimeError):
+    """An uncertain write must be verified before this turn can continue."""
+
+
 @contextmanager
 def locked(path):
     with path.with_suffix('.lock').open('a') as lock:
@@ -68,7 +72,7 @@ class Scope:
         # The pinned SDK reports unexpected task errors as TurnComplete. Use
         # only the private framework callback outcome, never the model text.
         if json.loads(self.path.read_text()).get('blocked'):
-            raise RuntimeError('Native framework admission blocked: authoritative verification required')
+            raise NativeAdmissionBlocked('Native framework admission blocked: authoritative verification required')
 
     def update(self, context):
         with locked(self.path):
