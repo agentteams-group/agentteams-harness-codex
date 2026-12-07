@@ -255,6 +255,17 @@ def task_thread(home, recovery, task, work):
     return (ref if sessions.usable(view, ref, rollout_digest(home, ref)) else None), view
 
 
+def supplement_text(event_id, body):
+    return (
+        f"[Matrix {event_id}]\n"
+        "This is a supplement to the current request. "
+        "Keep earlier requirements unless the user explicitly changes or withdraws them. "
+        "Address the original request and all applicable supplements in one final response. "
+        "Use separate sections for distinct deliverables.\n\n"
+        f"{body}"
+    )
+
+
 class Bridge:
     def __init__(self):
         self.name = os.environ["AGENTTEAMS_WORKER_NAME"]
@@ -564,6 +575,37 @@ class Bridge:
             common(self.plugin, "task_receipt").ack_delivery_context(
                 self.journal.data.setdefault("task_delivery_context", {}), acknowledgements)
         self.journal.save()
+
+    def checkpoint_direct_steers(self, thread_id, pending):
+        if not pending:
+            return
+        try:
+            committed = [event_id for event_id, text in pending.items()
+                         if saved_message(self.home, thread_id, "user", text)]
+            if not committed:
+                return
+            self.persist_codex(include_workspace=False)
+            with self.journal.lock:
+                for event_id in committed:
+                    self.journal.data["events"][event_id]["input_checkpointed"] = True
+                self.journal.save()
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return
+        for event_id in committed:
+            del pending[event_id]
+
+    def checkpoint_group_steers(self, thread_id, group, pending):
+        try:
+            committed = [(control, text) for control, text in pending
+                         if saved_message(self.home, thread_id, "user", text)]
+            if not committed:
+                return
+            self.persist_codex(include_workspace=False)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return
+        for control, text in committed:
+            group.settle(control, "accepted")
+            pending.remove((control, text))
 
     def reply(self, event, text, suffix, approval=None):
         if not approval and (event.get('_task_protocol_meta') or {}).get('teamharness_coordination', {}).get('kind') == 'assistant_digest':
@@ -998,6 +1040,7 @@ class Bridge:
             group = None
             group_stop = None
             group_inputs = []
+            direct_steers = {}
             task_identity = event.get("recovery")
             advertise_task = bool(task_identity and not direct and find_spec("group_matrix"))
             next_task_advertisement = 0.0
@@ -1021,6 +1064,7 @@ class Bridge:
                         lambda frame: self.checkpoint_refreshed_input(record, frame),
                         context=task_context, home=self.home)
                     self.checkpoint_input(client, thread_id, turn["id"], record)
+                    self.checkpoint_direct_steers(thread_id, direct_steers)
                     if deadline is not None and time.monotonic() > deadline:
                         client.control("turn/interrupt", thread_id, turn["id"])
                         raise TimeoutError("Codex task timed out")
@@ -1037,7 +1081,7 @@ class Bridge:
                                 continue
                             try:
                                 if control["action"] == "steer":
-                                    text = f"[Matrix {control['event_id']}]\n{control['body']}"
+                                    text = supplement_text(control["event_id"], control["body"])
                                     client.control("turn/steer", thread_id, turn["id"], text)
                                     group_inputs.append((control, text))
                                 else:
@@ -1045,10 +1089,7 @@ class Bridge:
                                     group_stop = control
                             except CodexError:
                                 group.settle(control, "rejected", "native_control_rejected")
-                        for control, text in group_inputs[:]:
-                            if saved_message(self.home, thread_id, "user", text):
-                                group.settle(control, "accepted")
-                                group_inputs.remove((control, text))
+                        self.checkpoint_group_steers(thread_id, group, group_inputs)
                     while not controls.empty():
                         source, verb, argument, target_thread, target_turn = (
                             controls.get_nowait()
@@ -1067,10 +1108,14 @@ class Bridge:
                                 if verb == "/redirect":
                                     redirects.append(source)
                             elif verb == "/steer":
-                                client.control(
-                                    "turn/steer", thread_id, turn["id"], argument
-                                )
-                                if source.get("execution_control"):
+                                supplement = source.get("execution_control")
+                                text = argument
+                                if supplement:
+                                    text = supplement_text(source["event_id"], argument)
+                                client.control("turn/steer", thread_id, turn["id"], text)
+                                if supplement:
+                                    if not source.get("control_execution"):
+                                        direct_steers[source["event_id"]] = text
                                     self.journal.data["events"][source["event_id"]]["status"] = "completed"
                                     self.journal.save()
                             else:
@@ -1316,12 +1361,12 @@ class Bridge:
                 client.control("turn/interrupt", thread_id, turn["id"])
                 raise InterruptedError("Worker is shutting down")
             finally:
+                self.checkpoint_direct_steers(thread_id, direct_steers)
                 state = (terminal or {}).get("status")
                 if group:
-                    for control, text in group_inputs:
-                        if saved_message(self.home, thread_id, "user", text):
-                            group.settle(control, "accepted")
-                        elif terminal:
+                    self.checkpoint_group_steers(thread_id, group, group_inputs)
+                    if terminal:
+                        for control, _ in group_inputs:
                             group.settle(control, "rejected", "run_ended")
                     if group_stop and terminal:
                         if record.get("task_stop_pending"):

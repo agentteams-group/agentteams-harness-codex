@@ -201,6 +201,7 @@ class StateTests(unittest.TestCase):
             bridge.reply = Mock()
             bridge.matrix = Mock()
             bridge.direct_member = Mock(return_value=False)
+            bridge.persist_codex = Mock()
             event = {"event_id": "$original", "room_id": "!dm", "sender": "@human:test", "body": "original", "kind": "text"}
             supplement = {**event, "event_id": "$supplement", "body": "additional input", "control": True,
                           "execution_control": {"action": "steer"}}
@@ -238,22 +239,30 @@ class StateTests(unittest.TestCase):
             bridge.room_turns = {"!dm": {"event": event, "thread_id": "thread-1", "turn_id": "turn-1", "controls": queue.Queue(), "pending_requests": {}}}
             for index in range(2):
                 self.assertTrue(bridge.handle_control({**event, "event_id": f"$supplement-{index}",
-                    "body": f"additional {index}", "execution_control": {
+                    "body": "additional input", "execution_control": {
                         "action": "steer", "agent_id": bridge.user_id, "run_id": "$original"}}))
-            with patch("agentteams_codex.bridge.prepare", return_value=("model", "instructions")), patch("agentteams_codex.bridge.prepare_turn", return_value=({'role': 'worker', 'sources': [], 'sourceEvent': '$request'}, '', None)), patch("agentteams_codex.bridge.Client") as factory:
+            bridge.persist_codex = Mock()
+            with patch("agentteams_codex.bridge.prepare", return_value=("model", "instructions")), patch("agentteams_codex.bridge.prepare_turn", return_value=({'role': 'worker', 'sources': [], 'sourceEvent': '$request'}, '', None)), patch("agentteams_codex.bridge.Client") as factory, patch("agentteams_codex.bridge.saved_message", side_effect=lambda _home, _thread, _role, text: "native-row" if "$supplement-0" in text else None):
                 client = factory.return_value.__enter__.return_value
                 client.open_thread.return_value = {"id": "thread-1", "turns": []}
                 client.start.return_value = {"id": "turn-1"}
                 client.next_event.return_value = {"method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "completed"}}}
                 bridge.run_turn(event, bridge.journal.data["events"]["$original"])
-            self.assertEqual([call.args for call in client.control.call_args_list], [
-                ("turn/steer", "thread-1", "turn-1", "additional 0"),
-                ("turn/steer", "thread-1", "turn-1", "additional 1")])
+            calls = [call.args for call in client.control.call_args_list]
+            self.assertEqual([call[:3] for call in calls], [("turn/steer", "thread-1", "turn-1")] * 2)
+            for index, (_, _, _, text) in enumerate(calls):
+                self.assertTrue(text.startswith(f"[Matrix $supplement-{index}]\n"))
+                self.assertIn("Keep earlier requirements unless the user explicitly changes or withdraws them.", text)
+                self.assertIn("one final response", text)
+                self.assertTrue(text.endswith("\nadditional input"))
             client.start.assert_called_once()
             self.assertEqual([call.args[1] for call in bridge.execution_status.call_args_list], ["running"])
             restored = Journal(bridge.journal.path)
             for index in range(2):
                 self.assertEqual(restored.data["events"][f"$supplement-{index}"]["status"], "completed")
+            self.assertTrue(restored.data["events"]["$supplement-0"]["input_checkpointed"])
+            self.assertNotIn("input_checkpointed", restored.data["events"]["$supplement-1"])
+            bridge.persist_codex.assert_called_with(include_workspace=False)
 
     @unittest.skipUnless(find_spec("group_matrix"), "shared group control protocol unavailable")
     def test_group_steer_and_stop_use_the_same_native_turn(self):
@@ -304,10 +313,12 @@ class StateTests(unittest.TestCase):
                     "turn": {"id": "turn-1", "status": "interrupted"}}}
                 record = {"status": "queued"}
                 bridge.run_turn(event, record)
-            self.assertEqual([call.args for call in client.control.call_args_list], [
-                ("turn/steer", "thread-1", "turn-1", "[Matrix $steer]\nupdated input"),
-                ("turn/interrupt", "thread-1", "turn-1"),
-            ])
+            calls = [call.args for call in client.control.call_args_list]
+            self.assertEqual(calls[0][:3], ("turn/steer", "thread-1", "turn-1"))
+            self.assertTrue(calls[0][3].startswith("[Matrix $steer]\n"))
+            self.assertIn("Address the original request and all applicable supplements in one final response.", calls[0][3])
+            self.assertTrue(calls[0][3].endswith("\n\nupdated input"))
+            self.assertEqual(calls[1:], [("turn/interrupt", "thread-1", "turn-1")])
             client.start.assert_called_once()
             self.assertEqual([call.args[:2] for call in group.settle.call_args_list], [(steer, "accepted"), (stop, "stopped")])
             group.close.assert_called_once_with("stopped")
