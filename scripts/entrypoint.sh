@@ -6,6 +6,7 @@ python3 "${AGENTTEAMS_LOG_LIB_DIR:-/opt/agentteams/scripts/lib}/runtime_observab
 
 set -euo pipefail
 
+source /etc/profile.d/agent-tools-path.sh
 source /opt/agentteams/scripts/lib/agentteams-env.sh
 AGENTTEAMS_WORKER_NAME="${AGENTTEAMS_WORKER_NAME:?AGENTTEAMS_WORKER_NAME is required}"
 WORKER_HOME="${AGENTTEAMS_WORKER_HOME:-/root/agentteams-fs/agents/${AGENTTEAMS_WORKER_NAME}}"

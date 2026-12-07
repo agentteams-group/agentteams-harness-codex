@@ -183,6 +183,16 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
     for field, value in inline.items():
         if value:
             context.append(f"{field}:\n{value}")
+    data_directory = Path("/opt/agent-data")
+    has_data_volume = role != "manager" and data_directory.is_dir()
+    if has_data_volume:
+        context.append(
+            "Use /opt/agent-data for local files you want to keep after container replacement. "
+            "Install persistent CLI tools and their dependencies in /opt/agent-data/tools, "
+            "with executables in /opt/agent-data/tools/bin. For Node CLI packages, "
+            "use npm install --global --prefix /opt/agent-data/tools. "
+            "Use an image containing the required system packages for tools with system-wide dependencies."
+        )
     # Explicit Worker associations are role contracts, including in Task phases
     # where the native policy deliberately disallows shell/file tools.
     context.extend(f"Assigned Skill {skill.parent.name} (already loaded; follow this contract):\n{skill.read_text()}"
@@ -219,6 +229,8 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
             "supports_websockets = false",
         ]
     lines += ['[sandbox_workspace_write]', 'exclude_slash_tmp = true']
+    if has_data_volume:
+        lines.append(f"writable_roots = [{json.dumps(str(data_directory))}]")
     if os.getenv('AGENTTEAMS_CONTROLLER_URL'):
         lines += ['network_access = true']
     lines += [

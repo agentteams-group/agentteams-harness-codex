@@ -54,6 +54,7 @@ RUN python3 -m venv /opt/venv && /opt/venv/bin/pip install --no-cache-dir /opt/a
     && chmod 0755 /usr/local/bin/mc.bin /opt/agentteams/scripts/lib/mc-wrapper.sh \
     && ln -s /opt/agentteams/scripts/lib/mc-wrapper.sh /usr/local/bin/mc
 COPY scripts/entrypoint.sh /opt/agentteams/entrypoint.sh
+COPY scripts/agent-tools-path.sh /etc/profile.d/agent-tools-path.sh
 RUN chmod +x /opt/agentteams/entrypoint.sh
 ENV PYTHONPATH=/opt/agentteams/scripts/lib:/opt/agentteams/transport \
     PATH=/opt/venv/bin:${PATH}

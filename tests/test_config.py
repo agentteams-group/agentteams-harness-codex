@@ -72,6 +72,18 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(json.loads((self.root / ".codex/skill-warnings.json").read_text()), [])
         self.assertTrue((self.root / ".agents/skills/broken/SKILL.md").is_file())
 
+    def test_agent_data_is_writable_and_described_when_available(self):
+        data = Path("/opt/agent-data")
+        is_dir = Path.is_dir
+        with patch.object(Path, "is_dir", lambda path: path == data or is_dir(path)):
+            _, instructions, config = self.prepare()
+        self.assertEqual(config["sandbox_workspace_write"]["writable_roots"], [str(data)])
+        self.assertIn("/opt/agent-data/tools", instructions)
+        with patch.object(Path, "is_dir", lambda path: path != data and is_dir(path)):
+            _, instructions, config = self.prepare()
+        self.assertNotIn("writable_roots", config["sandbox_workspace_write"])
+        self.assertNotIn(str(data), instructions)
+
     def test_assigned_role_contract_reaches_every_native_turn_without_a_file_tool(self):
         self.config["member"]["role"] = "team_leader"
         self.config["desired"]["skills"] = ["squad-role"]
