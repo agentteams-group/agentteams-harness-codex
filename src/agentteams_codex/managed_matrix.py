@@ -34,7 +34,8 @@ class ManagedMatrix:
         self.available = set()
         self.scan_confirmed = False
         self.raw = RawWorkerSync(self.matrix, bridge.matrix, bridge.user_id, self.classify, self.observe,
-                                 event_types=("m.room.message", "org.agentteams.coordination"))
+                                 event_types=("m.room.message", "org.agentteams.coordination"),
+                                 observe_live=getattr(bridge, "observe_prompt_inputs", None))
 
     def refresh_membership(self):
         bridge = self.bridge

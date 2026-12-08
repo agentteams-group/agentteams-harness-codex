@@ -16,8 +16,10 @@ COPY patches/codex-trace-content.patch /tmp/codex-trace-content.patch
 RUN git -C /build/codex apply /tmp/codex-trace-content.patch
 COPY patches/codex-mcp-local-results.patch /tmp/codex-mcp-local-results.patch
 COPY patches/codex-mcp-outcomes.patch /tmp/codex-mcp-outcomes.patch
+COPY patches/codex-workspace-prompt.patch /tmp/codex-workspace-prompt.patch
 RUN git -C /build/codex apply /tmp/codex-mcp-local-results.patch \
-    && git -C /build/codex apply /tmp/codex-mcp-outcomes.patch
+    && git -C /build/codex apply /tmp/codex-mcp-outcomes.patch \
+    && git -C /build/codex apply /tmp/codex-workspace-prompt.patch
 WORKDIR /build/codex/codex-rs
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
@@ -63,4 +65,5 @@ COPY health_adapter.py /opt/agentteams/health_adapter.py
 RUN printf '#!/bin/sh\nexec /opt/venv/bin/python /opt/agentteams/health_adapter.py "$@"\n' > /opt/agentteams/harness-health \
     && chmod 0755 /opt/agentteams/harness-health
 
+LABEL io.agentteams.harness.prompt-source="workspace-v1"
 ENTRYPOINT ["/usr/bin/tini", "--", "/opt/agentteams/entrypoint.sh"]

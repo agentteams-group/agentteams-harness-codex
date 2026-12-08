@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from agentteams_codex.config import prepare, read_runtime
+from agentteams_codex.user_prompt import workspace_prompt_for_turn
 
 
 class ConfigTests(unittest.TestCase):
@@ -83,6 +84,61 @@ class ConfigTests(unittest.TestCase):
             _, instructions, config = self.prepare()
         self.assertNotIn("writable_roots", config["sandbox_workspace_write"])
         self.assertNotIn(str(data), instructions)
+
+    def test_workspace_prompt_reads_authoritative_revision_each_turn(self):
+        import json
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class PromptAPI(BaseHTTPRequestHandler):
+            content = "First workspace prompt"
+            etag = "one"
+            requests = []
+
+            def do_GET(self):
+                self.requests.append((self.path, self.headers.get("Authorization")))
+                payload = json.dumps({"content": self.content, "etag": self.etag}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *_args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), PromptAPI)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.config["desired"]["promptSource"] = "workspace-v1"
+        self.config["member"]["runtimeName"] = "worker-runtime"
+        (self.root / "AGENTS.md").write_text("uncommitted local edit")
+        env = {"AGENTTEAMS_CONTROLLER_URL": f"http://127.0.0.1:{server.server_port}",
+               "AGENTTEAMS_WORKER_CR_NAME": "worker-cr", "AGENTTEAMS_AUTH_TOKEN": "fixture-token"}
+        with patch.dict(os.environ, env, clear=True):
+            args = (self.config, self.root / ".codex", self.root / "workspace", self.plugin)
+            _, first = prepare(*args)
+            self.assertIn("First workspace prompt", workspace_prompt_for_turn(self.config, "worker"))
+            self.assertNotIn("First workspace prompt", first)
+            self.assertNotIn("identity-marker", first)
+            self.assertNotIn("uncommitted local edit", first)
+            self.assertIn("team contract", first)
+            PromptAPI.content = "Updated workspace prompt"
+            PromptAPI.etag = "two"
+            _, second = prepare(*args)
+            self.assertIn("Updated workspace prompt", workspace_prompt_for_turn(self.config, "worker"))
+            self.assertNotIn("Updated workspace prompt", second)
+            self.assertNotIn("First workspace prompt", second)
+            PromptAPI.content = ""
+            PromptAPI.etag = "three"
+            _, emptied = prepare(*args)
+            self.assertEqual(workspace_prompt_for_turn(self.config, "worker"), "")
+            self.assertNotIn("Updated workspace prompt", emptied)
+            self.assertNotIn("identity-marker", emptied)
+            self.assertIn("team contract", emptied)
+        self.assertEqual(PromptAPI.requests, [("/api/v1/workers/worker-cr/prompt", "Bearer fixture-token")] * 3)
 
     def test_assigned_role_contract_reaches_every_native_turn_without_a_file_tool(self):
         self.config["member"]["role"] = "team_leader"
