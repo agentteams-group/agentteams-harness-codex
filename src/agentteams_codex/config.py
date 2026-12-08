@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import subprocess
+import tempfile
 
 import yaml
 from task_recovery import enabled as managed_worker
@@ -174,15 +175,16 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
     if task_contract.is_file():
         contract = task_contract.read_text()
         context.append(contract.partition("## Plan as Leader")[0] if role == "manager" else contract)
-    inline = dict(desired.get("inlineConfig", {}))
-    if managed_worker():
-        for field, filename in (("identity", "IDENTITY.md"), ("soul", "SOUL.md"), ("agents", "AGENTS.md")):
-            asset = home.parent / filename
-            if asset.is_file():
-                inline[field] = asset.read_text()
-    for field, value in inline.items():
-        if value:
-            context.append(f"{field}:\n{value}")
+    if desired.get("promptSource") != "workspace-v1":
+        inline = dict(desired.get("inlineConfig", {}))
+        if managed_worker():
+            for field, filename in (("identity", "IDENTITY.md"), ("soul", "SOUL.md"), ("agents", "AGENTS.md")):
+                asset = home.parent / filename
+                if asset.is_file():
+                    inline[field] = asset.read_text()
+        for field, value in inline.items():
+            if value:
+                context.append(f"{field}:\n{value}")
     data_directory = Path("/opt/agent-data")
     has_data_volume = role != "manager" and data_directory.is_dir()
     if has_data_volume:
@@ -229,7 +231,9 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
             "supports_websockets = false",
         ]
     lines += ['[sandbox_workspace_write]', 'exclude_slash_tmp = true']
-    if has_data_volume:
+    if os.getenv("AGENTTEAMS_CODEX_PROMPT_ORIGIN_SIGNER"):
+        lines.append(f"writable_roots = [{json.dumps(str(workspace))}]")
+    elif has_data_volume:
         lines.append(f"writable_roots = [{json.dumps(str(data_directory))}]")
     if os.getenv('AGENTTEAMS_CONTROLLER_URL'):
         lines += ['network_access = true']
@@ -285,9 +289,12 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
             raise ValueError(f"MCP server {name} requires url or command")
     lines += native_telemetry_configuration(trace_attributes)
     path = home / "config.toml"
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text("\n".join(lines) + "\n")
-    temporary.replace(path)
+    with tempfile.NamedTemporaryFile(mode="w", dir=home, delete=False) as temporary:
+        if os.getenv("AGENTTEAMS_CODEX_PROMPT_ORIGIN_SIGNER"):
+            os.fchown(temporary.fileno(), 0, 1000)
+            os.fchmod(temporary.fileno(), 0o640)
+        temporary.write("\n".join(lines) + "\n")
+    Path(temporary.name).replace(path)
     if (task_scope or {}).get('completion'):
         context.append("你正在总体验收收尾。报告第一句明确写验收通过或需要返工，再列实际交付文件、必要验证证据及限制。正文保持简短，不重复整份需求、不堆砌长验收表格；完整细节保留在报告文件中。通过 task complete 提交真实验收报告，系统会在任务房间保留这段正文并回传原会话；过程折叠后仍须直接看到结论和产物。")
     context.append("面向用户的开始说明、公开过程摘要、阶段结论和验收报告统一使用中文。发起任务时，系统会完整保存当前 Human 原文；create.spec 只补充本条输入以外不可缺少的前文，当前输入完整时省略 spec，不要复制或改写当前需求来填 spec。你无需发送独立的接收、保存、已通知等回执。")

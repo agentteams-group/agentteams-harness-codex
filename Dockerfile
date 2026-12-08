@@ -16,8 +16,10 @@ COPY patches/codex-trace-content.patch /tmp/codex-trace-content.patch
 RUN git -C /build/codex apply /tmp/codex-trace-content.patch
 COPY patches/codex-mcp-local-results.patch /tmp/codex-mcp-local-results.patch
 COPY patches/codex-mcp-outcomes.patch /tmp/codex-mcp-outcomes.patch
+COPY patches/codex-workspace-prompt.patch /tmp/codex-workspace-prompt.patch
 RUN git -C /build/codex apply /tmp/codex-mcp-local-results.patch \
-    && git -C /build/codex apply /tmp/codex-mcp-outcomes.patch
+    && git -C /build/codex apply /tmp/codex-mcp-outcomes.patch \
+    && git -C /build/codex apply /tmp/codex-workspace-prompt.patch
 WORKDIR /build/codex/codex-rs
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \

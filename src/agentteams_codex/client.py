@@ -1,6 +1,7 @@
 """Small synchronous client for the pinned Codex App Server JSON-RPC API."""
 
 from collections import deque
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -24,20 +25,35 @@ class CodexError(RuntimeError):
 
 
 class Client:
-    def __init__(self, workspace: Path, *, command=None, env=None, timeout=60, trace_context=None, config_args=()):
+    def __init__(self, workspace: Path, *, command=None, env=None, timeout=60, trace_context=None, config_args=(), workspace_prompt=None):
         self.approval_policy = (os.environ if env is None else env).get('CODEX_APPROVAL_POLICY', 'never')
         self.trace_context = {key: value for key, value in (trace_context or {}).items()
                               if key in {"traceparent", "tracestate"} and isinstance(value, str)}
-        self.proc = subprocess.Popen(
-            [*(command or (["codex-app-server"] if shutil.which("codex-app-server") else ["codex", "app-server"])), *config_args],
-            cwd=workspace,
-            env=env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
-        )
+        if workspace_prompt is not None and not hasattr(os, "memfd_create"):
+            raise CodexError("Agent workspace prompts require the Linux AgentTeams App Server")
+        if workspace_prompt is not None:
+            config_args = (*config_args, "-c", "otel.log_user_prompt=false")
+        prompt_source = nullcontext() if workspace_prompt is None else os.fdopen(os.memfd_create("agentteams-prompt"), "w+b")
+        with prompt_source as prompt:
+            fds = ()
+            if prompt is not None:
+                prompt.write(workspace_prompt.encode("utf-8"))
+                prompt.flush()
+                prompt.seek(0)
+                fd = prompt.fileno()
+                fds = (fd,)
+                env = {**(os.environ if env is None else env), "AGENTTEAMS_CODEX_WORKSPACE_PROMPT": f"/proc/self/fd/{fd}"}
+            self.proc = subprocess.Popen(
+                [*(command or (["codex-app-server"] if shutil.which("codex-app-server") else ["codex", "app-server"])), *config_args],
+                cwd=workspace,
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+                pass_fds=fds,
+            )
         self.messages = queue.Queue()
         self.pending = deque()
         self.sequence = 0
@@ -47,7 +63,7 @@ class Client:
         self.stderr_reader = threading.Thread(target=self._read_stderr, daemon=True)
         self.stderr_reader.start()
         try:
-            self.request(
+            initialized = self.request(
                 "initialize",
                 {
                     "clientInfo": {
@@ -57,6 +73,8 @@ class Client:
                     }
                 },
             )
+            if workspace_prompt is not None and not initialized.get("userAgent", "").endswith(" AgentTeamsWorkspacePrompt/1"):
+                raise CodexError("App Server does not support Agent workspace prompts")
             self.send({"method": "initialized", "params": {}})
         except Exception:
             self.close()

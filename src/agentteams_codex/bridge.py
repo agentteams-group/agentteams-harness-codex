@@ -2,7 +2,7 @@
 
 import json
 import hashlib
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 from importlib.util import find_spec
 import os
 import re
@@ -28,6 +28,9 @@ from .managed_matrix import ManagedMatrix
 from .tool_hook import require_hooks
 from .tool_progress import ToolProgress, run_id
 from .config import managed_worker, native_approval_policy, prepare, read_runtime, sync_assigned_skills, _role
+from .user_prompt import workspace_prompt_for_turn
+from agentteams_prompt_origin import PromptInputs
+from .protected_turn import ProtectedTurns
 from .task_protocol import CONTEXT_ENV, prepare_turn, delivery_context, common
 from .native_telemetry import trace_attributes, turn_config_args
 from .mcp_approvals import automatic_native_response, automatic_response, is_tool_approval, decision as mcp_decision
@@ -285,6 +288,8 @@ class Bridge:
         self.last_sync = 0
         self.reported_ready = False
         self.config = read_runtime(self.runtime_path)
+        self.prompt_inputs = PromptInputs()
+        self.protected_turns = ProtectedTurns(self.home, self.workspace)
         self.refresh_context()
         self.managed = ManagedMatrix(self, actionable_events) if managed_worker() else None
         self.manager_receipts = (Receipts(self.home.parent)
@@ -397,7 +402,7 @@ class Bridge:
                     continue
                 environment = {**os.environ, 'CODEX_GATEWAY_KEY': self.config.get('desired', {}).get('model', {}).get('gatewayKey', ''),
                                CONTEXT_ENV: json.dumps({'role': _role(self.config), 'sourceEvent': key, 'sources': []})}
-                with Client(self.workspace, env=environment) as client:
+                with self.native_client(self.workspace, environment) as client:
                     client.request('thread/resume', {'threadId': pending['thread_id']})
                     self.inject_handoff_context(client, key, receipts)
             except Exception as error:
@@ -762,6 +767,12 @@ class Bridge:
                     {},
                 )
 
+    def observe_prompt_inputs(self, since, payload):
+        if _role(self.config) == "leader":
+            room = (self.config.get("team") or {}).get("teamRoomId")
+            if room:
+                self.prompt_inputs.observe(since, payload, room)
+
     def poll(self):
         while not self.stop.is_set():
             stage = "config.refresh"
@@ -802,6 +813,7 @@ class Bridge:
                     cursor = self.journal.data["cursor"]
                     stage = "matrix.sync"
                     payload = self.matrix.sync(cursor or None, 1000)
+                    self.observe_prompt_inputs(cursor, payload)
                     stage = "matrix.events"
                     allowed_senders = None
                     if self.config.get("member", {}).get("role") == "manager":
@@ -915,6 +927,18 @@ class Bridge:
         receipt = common(self.plugin, "task_receipt").task_receipt(result, task_id, "submit")
         return receipt is not None and result["task"].get("resultStatus") == "BLOCKED"
 
+    @contextmanager
+    def native_client(self, directory, environment, source_event="", scope=None, barrier=None,
+                      origin_active=lambda: True, **options):
+        protected = getattr(self, "protected_turns", None)
+        launch = (protected.launch(environment, source_event, os.getenv("AGENTTEAMS_WORKER_CR_NAME") or self.name,
+                                   scope, barrier, origin_active) if protected and protected.signer else nullcontext((environment, None)))
+        with launch as (env, command):
+            if command:
+                options["command"] = command
+            with Client(directory, env=env, **options) as client:
+                yield client
+
     def run_turn(self, event, record):
         trace_event("turn.begin", room_id=event["room_id"], event_id=event["event_id"])
         config = read_runtime(self.runtime_path)
@@ -984,7 +1008,17 @@ class Bridge:
             if event["kind"] == "image":
                 image = attachment
         trace_event("inference.begin", model=model, room_id=event["room_id"], event_id=event["event_id"], layer="agent_turn")
-        with InputBarrier() as input_barrier, Client(working_directory, env={**environment, BARRIER_ENV: input_barrier.path},
+        prompt = workspace_prompt_for_turn(config, _role(config))
+        protected = getattr(self, "protected_turns", None)
+        source_event = (self.prompt_inputs.take(record["event"])
+                        if protected and protected.signer and _role(config) == "leader" else "")
+        if protected and protected.signer and _role(config) == "leader":
+            trace_event("prompt.origin", event_id=event["event_id"], current_matrix_input=bool(source_event))
+        origin_revoked = threading.Event()
+        with InputBarrier() as input_barrier, self.native_client(working_directory, {**environment, BARRIER_ENV: input_barrier.path},
+                source_event=source_event, scope=native_scope, barrier=input_barrier,
+                origin_active=lambda: not origin_revoked.is_set(),
+                workspace_prompt=prompt,
                 trace_context=(event.get("_task_protocol_meta") or {}).get("otel_carrier"),
                 config_args=turn_config_args(trace_attributes(config, event, task_context))) as client:
             if event.get("message_execution") or event.get("recovery") or any(task_context.get(key) for key in ("planning", "review", "completion")):
@@ -1082,6 +1116,7 @@ class Bridge:
                             try:
                                 if control["action"] == "steer":
                                     text = supplement_text(control["event_id"], control["body"])
+                                    origin_revoked.set()
                                     client.control("turn/steer", thread_id, turn["id"], text)
                                     group_inputs.append((control, text))
                                 else:
@@ -1112,6 +1147,7 @@ class Bridge:
                                 text = argument
                                 if supplement:
                                     text = supplement_text(source["event_id"], argument)
+                                origin_revoked.set()
                                 client.control("turn/steer", thread_id, turn["id"], text)
                                 if supplement:
                                     if not source.get("control_execution"):
@@ -1129,6 +1165,7 @@ class Bridge:
                                 if method == "item/tool/requestUserInput":
                                     if verb != "/answer":
                                         raise ValueError("Use /answer REQUEST_ID text")
+                                    origin_revoked.set()
                                     questions = request["params"].get("questions", [])
                                     result = {
                                         "answers": {
@@ -1425,7 +1462,7 @@ class Bridge:
                        "CODEX_GATEWAY_KEY": config["desired"]["model"]["gatewayKey"],
                        CONTEXT_ENV: json.dumps({"role": _role(config), "sourceEvent": event["event_id"],
                                                 "sourceRoom": room, "sources": []})}
-        with Client(self.workspace, env=environment) as client:
+        with self.native_client(self.workspace, environment) as client:
             actual = client.open_thread(thread, self.workspace, model, instructions)
             if actual["id"] != thread:
                 raise RecoveryConflict("Late assignment resolved to a different Codex thread")

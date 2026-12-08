@@ -1,0 +1,113 @@
+diff --git a/codex-rs/app-server/src/request_processors/initialize_processor.rs b/codex-rs/app-server/src/request_processors/initialize_processor.rs
+index cfdad27..764283b 100644
+--- a/codex-rs/app-server/src/request_processors/initialize_processor.rs
++++ b/codex-rs/app-server/src/request_processors/initialize_processor.rs
+@@ -134,7 +134,10 @@ impl InitializeRequestProcessor {
+             *suffix = Some(user_agent_suffix);
+         }
+ 
+-        let user_agent = get_codex_user_agent();
++        let mut user_agent = get_codex_user_agent();
++        if std::env::var_os("AGENTTEAMS_CODEX_WORKSPACE_PROMPT").is_some() {
++            user_agent.push_str(" AgentTeamsWorkspacePrompt/1");
++        }
+         let response = InitializeResponse {
+             user_agent,
+             codex_home,
+diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
+index fa240b8..1ca8f11 100644
+--- a/codex-rs/core/src/session/mod.rs
++++ b/codex-rs/core/src/session/mod.rs
+@@ -1438,6 +1438,13 @@ impl Session {
+         // will be processed again if the rollout is reconstructed in a future session.
+         // This meets image resizing requirements without modifying persisted rollouts.
+         prepare_response_items(&mut history);
++        if std::env::var_os("AGENTTEAMS_CODEX_WORKSPACE_PROMPT").is_some()
++            && !crate::guardian::is_guardian_reviewer_source(&turn_context.session_source)
++        {
++            // Reconstruct the conversation without legacy workspace prompts,
++            // including when the next turn first compacts its history.
++            turn::remove_agentteams_developer_bundles(&mut history);
++        }
+         {
+             let mut state = self.state.lock().await;
+             state.replace_history(history, reference_context_item);
+diff --git a/codex-rs/core/src/session/turn.rs b/codex-rs/core/src/session/turn.rs
+index 708f42f..cc50c8f 100644
+--- a/codex-rs/core/src/session/turn.rs
++++ b/codex-rs/core/src/session/turn.rs
+@@ -2,6 +2,7 @@ use std::collections::HashMap;
+ use std::collections::HashSet;
+ use std::path::PathBuf;
+ use std::sync::Arc;
++use std::sync::OnceLock;
+ use std::sync::atomic::Ordering;
+ 
+ use crate::SkillInjections;
+@@ -1040,13 +1041,65 @@ pub(super) fn collect_explicit_app_ids_from_skill_items(
+     connector_ids
+ }
+ 
++fn is_agentteams_developer_bundle(text: &str) -> bool {
++    text.contains("Current AgentTeams context:\n")
++        && text.contains("\n\nUse your native TeamHarness task tool for Task operations.")
++}
++
++pub(super) fn remove_agentteams_developer_bundles(input: &mut Vec<ResponseItem>) {
++    // The native developer message can also contain Codex permissions and
++    // other native sections. Match only the framework-owned content block.
++    input.retain_mut(|item| {
++        let ResponseItem::Message { role, content, .. } = item else {
++            return true;
++        };
++        if role.as_str() != "developer" || content.is_empty() {
++            return true;
++        }
++        content.retain(|part| {
++            !matches!(part, ContentItem::InputText { text } if is_agentteams_developer_bundle(text))
++        });
++        !content.is_empty()
++    });
++}
++
+ #[instrument(level = "trace", skip_all)]
+ pub(crate) fn build_prompt(
+-    input: Vec<ResponseItem>,
++    mut input: Vec<ResponseItem>,
+     router: &ToolRouter,
+     turn_context: &TurnContext,
+     base_instructions: BaseInstructions,
+ ) -> Prompt {
++    // AgentTeams runs an App Server per turn. Keep its current workspace
++    // instructions in the request only so resume cannot replay stale text.
++    static WORKSPACE_PROMPT: OnceLock<Option<String>> = OnceLock::new();
++    if let Some(prompt) = WORKSPACE_PROMPT.get_or_init(|| {
++        std::env::var_os("AGENTTEAMS_CODEX_WORKSPACE_PROMPT")
++            .map(|path| std::fs::read_to_string(path).expect("read AgentTeams workspace prompt"))
++    }) && !crate::guardian::is_guardian_reviewer_source(&turn_context.session_source)
++    {
++        let mut current = Vec::new();
++        if let Some(instructions) = turn_context.developer_instructions.as_deref()
++            && is_agentteams_developer_bundle(instructions)
++        {
++            remove_agentteams_developer_bundles(&mut input);
++            current.push(ContentItem::InputText { text: instructions.to_owned() });
++        }
++        if !prompt.is_empty() {
++            current.push(ContentItem::InputText { text: prompt.clone() });
++        }
++        if !current.is_empty() {
++            let index = input
++                .iter()
++                .rposition(|item| matches!(item, ResponseItem::Message { role, .. } if role == "user"))
++                .unwrap_or(input.len());
++            input.insert(index, ResponseInputItem::Message {
++                role: "developer".to_string(),
++                content: current,
++                phase: None,
++            }.into());
++        }
++    }
+     Prompt {
+         input,
+         tools: router.model_visible_specs(),
