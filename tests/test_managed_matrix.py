@@ -18,6 +18,34 @@ from worker_matrix_state import matrix_event_key
 
 
 class ManagedTests(unittest.TestCase):
+    def test_promoted_supplement_in_a_joined_task_room_is_an_ordinary_input(self):
+        room, worker, sender, event_id = "!task:test", "@worker:test", "@human:test", "$supplement"
+        key = matrix_event_key(room, event_id)
+        managed = ManagedMatrix.__new__(ManagedMatrix)
+        managed.joined = {room}
+        managed.bridge = Mock(user_id=worker, agent_ids={worker}, config={}, rooms={room: "team"})
+        managed.raw = Mock()
+        managed.raw.poll.return_value = ({"state": {"pending": [key], "rooms": {}}}, [])
+        managed.matrix = Mock()
+        managed.receipts = Mock()
+        managed.decode = actionable_events
+        managed.control = Mock(return_value=True)
+        managed.matrix.input.return_value = {
+            "room_id": room, "event_id": event_id, "intent": "message", "promoted_for": worker,
+            "input": {"sender": sender, "type": "com.agentteams.group_control", "content": {
+                "version": 1, "action": "steer", "body": "reply independently",
+                "targets": [{"agent_id": worker, "run_id": "finished"}],
+            }},
+        }
+
+        with patch.dict(os.environ, {"AGENTTEAMS_MATRIX_DOMAIN": "test"}):
+            events, failures = managed.poll()
+
+        self.assertEqual(failures, [])
+        self.assertEqual([(event["event_id"], event["sender"], event["body"], event["shared_key"])
+                          for event in events], [(event_id, sender, "reply independently", key)])
+        managed.control.assert_not_called()
+
     def test_recovered_turn_refreshes_missing_membership_without_bypassing_matrix(self):
         room = "!new-task:test"
         event = {"room_id": room, "recovery": {"task_id": "task", "team_id": "team"}}
