@@ -6,14 +6,16 @@ from pathlib import Path
 import shutil
 import tempfile
 import time
+from urllib.error import HTTPError
 
 from agentteams_receipts import Receipts
 from matrix_channel import matrix_transaction_id
 from matrix_bridge import (changed_outbox_files, reply_mention_user_ids, snapshot_outbox,
                            source_agent_reply_user_id, workspace_output_path)
-from task_coordination import requires_room_history
-from task_recovery import Recovery, RecoveryConflict
+from task_coordination import NotificationUnavailable, requires_room_history
+from task_recovery import Recovery, RecoveryConflict, RecoveryUnavailable
 from worker_matrix_delivery import confirm_bound
+from worker_matrix_history import history_blocking
 from worker_matrix_raw import RawWorkerSync, publish_raw_saved, raw_room_history, require_unencrypted_room
 from .tool_progress import run_id
 from worker_sessions import WorkerSessions
@@ -33,6 +35,7 @@ class ManagedMatrix:
         self.joined = set()
         self.available = set()
         self.scan_confirmed = False
+        self.degraded_history_rooms = set()
         self.raw = RawWorkerSync(self.matrix, bridge.matrix, bridge.user_id, self.classify, self.observe,
                                  event_types=("m.room.message", "org.agentteams.coordination"),
                                  observe_live=getattr(bridge, "observe_prompt_inputs", None))
@@ -136,36 +139,52 @@ class ManagedMatrix:
         # through that same transport, including after credential rotation.
         self.receipts.flush(self.raw.client.request)
         events = []
-        for key in snapshot["state"]["pending"]:
-            item = self.matrix.input(key)
-            if not item:
-                raise RecoveryConflict("Missing retained Matrix input")
-            room = item["room_id"]
-            if (room not in self.joined or (snapshot["state"]["rooms"].get(room, {}).get("gaps")
-                    and requires_room_history(item, self.bridge.user_id))):
-                continue
-            self.raw.require_room(room)
-            raw = {**item["input"], "room_id": room, "event_id": item["event_id"]}
-            event = self.event(room, raw)
-            if not event:
-                continue
-            if item["intent"] == "task_notification" and item.get("native_commit"):
-                continue
-            if item["intent"] == "message":
-                execution = item.get("execution") or {}
-                cp = execution.get("checkpoint") or {}
-                if (execution.get("state") == "cancelled" or cp.get("delivery") == "delivered"
-                        or (cp.get("operation") or {}).get("state") in {"unknown", "started"}):
-                    continue
-            if item["intent"] in {"message", "task_notification"}:
-                event = {**event, "shared_key": key}
-                if item["intent"] == "message" and self.control(event):
-                    continue
-                events.append(event)
+        state = snapshot["state"]
+        failures = dict(failures)
+        self.degraded_history_rooms = {room for room, coverage in state["rooms"].items()
+                                       if coverage.get("gaps") and not history_blocking(snapshot, room)}
+        for key in state["pending"]:
+            item = None
+            try:
+                item = self.matrix.input(key)
+                if not item:
+                    raise RecoveryConflict("Missing retained Matrix input")
+                event = self.pending_event(snapshot, key, item)
+                if event:
+                    events.append(event)
+            except (RecoveryConflict, RecoveryUnavailable, NotificationUnavailable, HTTPError) as error:
+                # Keep the item durable and pending. A room policy/authority
+                # failure must not discard healthy events already in this batch.
+                failures.setdefault(item.get("room_id", key) if item else key, error)
         self.available = {event["event_id"] for event in events}
-        if not failures and not any(room.get("gaps") for room in snapshot["state"]["rooms"].values()):
+        if not failures and not any(history_blocking(snapshot, room) for room in state["rooms"]):
             self.scan_confirmed = True
         return events, failures
+
+    def pending_event(self, snapshot, key, item):
+        room = item["room_id"]
+        if room not in self.joined or (history_blocking(snapshot, room, item)
+                                       and requires_room_history(item, self.bridge.user_id)):
+            return None
+        self.raw.require_room(room)
+        raw = {**item["input"], "room_id": room, "event_id": item["event_id"]}
+        event = self.event(room, raw)
+        if not event or (item["intent"] == "task_notification" and item.get("native_commit")):
+            return None
+        if item["intent"] not in {"message", "task_notification"}:
+            return None
+        event = {**event, "shared_key": key}
+        if item["intent"] == "message":
+            execution = item.get("execution") or {}
+            cp = execution.get("checkpoint") or {}
+            if (execution.get("state") == "cancelled" or cp.get("delivery") == "delivered"
+                    or (cp.get("operation") or {}).get("state") in {"unknown", "started"}):
+                return None
+            # The current request's exact saved result is authoritative.
+            # Retrying its delivery never replays a slash command or tool.
+            if cp.get("delivery") != "pending" and self.control(event):
+                return None
+        return event
 
     def schedule(self, events):
         journal = self.bridge.journal
@@ -316,7 +335,8 @@ class ManagedMatrix:
                     task_ref, current["room_workdir"] = session
                     if ref is None and not claim["execution"].get("checkpoint"):
                         current["thread_id"] = task_ref
-            if current["thread_id"] is None and requires_room_history(claim["input"], self.bridge.user_id):
+            if (current["thread_id"] is None and current["room_id"] not in getattr(self, "degraded_history_rooms", ())
+                    and requires_room_history(claim["input"], self.bridge.user_id)):
                 history = raw_room_history(self.bridge.matrix, matrix, self.bridge.user_id, event["room_id"],
                                            event["event_id"], self.event)
                 if history:
