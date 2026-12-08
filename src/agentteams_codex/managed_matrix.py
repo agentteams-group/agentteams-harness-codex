@@ -144,6 +144,9 @@ class ManagedMatrix:
                     and requires_room_history(item, self.bridge.user_id))):
                 continue
             self.raw.require_room(room)
+            if item.get("promoted_for"):
+                from worker_matrix_state import dispatch_input
+                item = dispatch_input(item)
             raw = {**item["input"], "room_id": room, "event_id": item["event_id"]}
             event = self.event(room, raw)
             if not event:
@@ -158,7 +161,7 @@ class ManagedMatrix:
                     continue
             if item["intent"] in {"message", "task_notification"}:
                 event = {**event, "shared_key": key}
-                if item["intent"] == "message" and self.control(event):
+                if item["intent"] == "message" and not item.get("promoted_for") and self.control(event):
                     continue
                 events.append(event)
         self.available = {event["event_id"] for event in events}
