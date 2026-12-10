@@ -395,7 +395,7 @@ class ManagedMatrix:
                     record["status"] = "completed"
                     self.bridge.journal.save()
                     return
-                if answer.strip() == "NO_REPLY":
+                if answer.strip() in {"", "NO_REPLY"}:
                     claim = matrix.message_save_reply(identity, "NO_REPLY")
                 else:
                     outputs = changed_outbox_files(workspace, record["outbox_before"])

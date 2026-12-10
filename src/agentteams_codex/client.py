@@ -208,7 +208,7 @@ class Client:
         self.close()
 
 
-def completed_answer(thread, event_id, *, terminal_only=False):
+def completed_answer(thread, event_id, *, terminal_only=False, allow_empty=False):
     """Recover only terminal turns belonging to this Matrix event."""
     marker = f"[AgentTeams event {event_id}]"
     for turn in reversed(thread.get("turns", [])):
@@ -226,7 +226,7 @@ def completed_answer(thread, event_id, *, terminal_only=False):
                 if item.get("type") == "agentMessage"
                 and item.get("phase") != "commentary"
             )
-            return answer or "Codex completed the task."
+            return answer if allow_empty else answer or "Codex completed the task."
         if terminal_only:
             return None
         return f"Codex turn {turn.get('id', '')} was {status}; execution was not replayed. Send a new message to continue."

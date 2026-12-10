@@ -26,6 +26,14 @@ for line in sys.stdin:
 
 
 class ClientTests(unittest.TestCase):
+    def test_recovery_preserves_empty_final_for_an_optional_reply(self):
+        thread = {"turns": [{"status": "completed", "items": [
+            {"type": "userMessage", "content": [{"type": "text", "text": "[AgentTeams event $auto]"}]},
+            {"type": "agentMessage", "phase": "commentary", "text": "No follow-up is needed."},
+        ]}]}
+        self.assertEqual(completed_answer(thread, "$auto", allow_empty=True), "")
+        self.assertEqual(completed_answer(thread, "$auto"), "Codex completed the task.")
+
     def test_close_stops_children_after_clean_server_exit(self):
         with tempfile.TemporaryDirectory() as temp:
             marker = Path(temp) / "orphan-ran"
