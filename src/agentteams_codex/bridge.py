@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import yaml
 
-from .client import Client, CodexError, completed_answer
+from .client import Client, CodexError, collect_answer, completed_answer, final_answer
 from .native_input import rollout_digest, checkpoint_rows_present, saved_message
 from .input_barrier import InputBarrier, ENV as BARRIER_ENV
 from .admission import Scope as NativeScope, ENV as SCOPE_ENV, COMMAND_ENV as ADMISSION_COMMAND_ENV, locked
@@ -1358,12 +1358,7 @@ class Bridge:
                                 }
                             )
                     if method == "item/completed":
-                        item = params.get("item", {})
-                        if (
-                            item.get("type") == "agentMessage"
-                            and item.get("phase") != "commentary"
-                        ):
-                            answers.append(item.get("text", ""))
+                        collect_answer(answers, params.get("item", {}), allow_empty=allow_empty_reply)
                     show_tools = (
                         not config.get("desired", {})
                         .get("channels", {})
@@ -1400,9 +1395,7 @@ class Bridge:
                                 self.journal.save()
                                 self.finish_task_delivery(client, event, record, native_scope, thread_id)
                                 return native_scope.reply()
-                            answer = "\n".join(filter(None, answers))
-                            if not answer.strip() and not allow_empty_reply:
-                                answer = "Codex completed the task."
+                            answer = final_answer(answers, allow_empty=allow_empty_reply)
                             silent = not task_identity and answer.strip() in {"", "NO_REPLY"}
                             return answer
                         if terminal["status"] == "interrupted":
