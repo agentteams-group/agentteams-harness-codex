@@ -28,7 +28,7 @@ def prepare_turn(plugin, role, event, call=None):
     call = call or cli.run
     meta = event.get("_task_protocol_meta") or {}
     context = {"role": role, "sourceEvent": event["event_id"], "sourceRoom": event["room_id"], "sources": []}
-    if role == "team_leader" and event.get("leader_intake"):
+    if role in {"leader", "team_leader"} and event.get("leader_intake"):
         context["leaderRoomInput"] = True
     notification = meta.get("teamharness_coordination")
     if notification:

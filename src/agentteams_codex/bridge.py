@@ -1018,6 +1018,7 @@ class Bridge:
         if intake := event.get("leader_intake"):
             from leader_room_input import TRIAGE_INSTRUCTIONS
 
+            instructions += "\n\n" + TRIAGE_INSTRUCTIONS
             reminder_context += f"{TRIAGE_INSTRUCTIONS}\n"
             reminder_context += "When delegating in this room, use the Worker's full Matrix ID so the mention delivers.\n"
             if task_id := intake.get("taskId"):

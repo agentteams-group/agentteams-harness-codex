@@ -107,6 +107,8 @@ class ManagedMatrix:
             session = event.get("coordination_session", "")
             if session.startswith("coordination-task:"):
                 return "task_notification", session.split(":", 2)[1]
+            if event.get("leader_intake"):
+                return "message", None, True
             return "message", None
         return None
 
