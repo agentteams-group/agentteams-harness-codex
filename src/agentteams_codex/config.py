@@ -4,12 +4,11 @@ import json
 import os
 from pathlib import Path
 import sys
-import subprocess
 import tempfile
 
 import yaml
 from task_recovery import enabled as managed_worker
-from worker_runtime_config import project
+from worker_runtime_config import project, sync_skill_files
 from agentteams_skill_warnings import check_skill, report_warnings
 from .native_telemetry import configuration as native_telemetry_configuration
 from runtime_control import approval_mode, mcp_approval
@@ -84,8 +83,7 @@ def sync_assigned_skills(config: dict, home: Path, plugin: Path, builtin_ids=Non
             prefix = os.getenv("AGENTTEAMS_STORAGE_PREFIX")
             worker = os.getenv("AGENTTEAMS_WORKER_NAME")
             if prefix and worker:
-                subprocess.run(["mc", "mirror", f"{prefix.rstrip('/')}/agents/{worker}/skills/{name}/", str(source), "--overwrite"],
-                               check=True, capture_output=True, timeout=15)
+                sync_skill_files(prefix, worker, name, source)
             check_skill(source)
             destination = target / name
             if not destination.exists():
@@ -94,7 +92,7 @@ def sync_assigned_skills(config: dict, home: Path, plugin: Path, builtin_ids=Non
             warnings.append(f"Skill {name}: load failed ({type(exc).__name__})")
             if name and name not in {".", ".."} and "/" not in name and "\\" not in name:
                 destination = target / name
-                if destination.is_symlink():
+                if destination.is_symlink() and not (destination / "SKILL.md").is_file():
                     destination.unlink()
     home.mkdir(parents=True, exist_ok=True)
     (home / "skill-warnings.json").write_text(json.dumps(warnings))
@@ -262,12 +260,31 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
         f"AGENTTEAMS_PLUGIN_DIR = {json.dumps(str(plugin))}",
         f"TEAMHARNESS_SHARED_DIR = {json.dumps(os.getenv('TEAMHARNESS_SHARED_DIR') or os.getenv('AGENTTEAMS_SHARED_DIR') or str(home.parent / 'shared'))}",
     ]
-    for server in desired.get("mcpServers", []):
+    lines.extend(mcp_config_lines(config))
+    lines += native_telemetry_configuration(trace_attributes)
+    path = home / "config.toml"
+    with tempfile.NamedTemporaryFile(mode="w", dir=home, delete=False) as temporary:
+        if os.getenv("AGENTTEAMS_CODEX_PROMPT_ORIGIN_SIGNER"):
+            os.fchown(temporary.fileno(), 0, 1000)
+            os.fchmod(temporary.fileno(), 0o640)
+        temporary.write("\n".join(lines) + "\n")
+    Path(temporary.name).replace(path)
+    if (task_scope or {}).get('completion'):
+        context.append("你正在总体验收收尾。报告第一句明确写验收通过或需要返工，再列实际交付文件、必要验证证据及限制。正文保持简短，不重复整份需求、不堆砌长验收表格；完整细节保留在报告文件中。通过 task complete 提交真实验收报告，系统会在任务房间保留这段正文并回传原会话；过程折叠后仍须直接看到结论和产物。")
+    context.append("面向用户的开始说明、公开过程摘要、阶段结论和验收报告统一使用中文。发起任务时，系统会完整保存当前 Human 原文；create.spec 只补充本条输入以外不可缺少的前文，当前输入完整时省略 spec，不要复制或改写当前需求来填 spec。你无需发送独立的接收、保存、已通知等回执。")
+    return model, "\n\n".join(filter(None, context))
+
+
+def mcp_config_lines(config: dict) -> list[str]:
+    lines = []
+    seen = {"teamharness"}
+    for server in config.get("desired", {}).get("mcpServers", []):
         name = server.get("name", "")
-        if not name or name == "teamharness":
+        if not name or name in seen:
             raise ValueError(
                 "MCP server names must be unique and must not replace teamharness"
             )
+        seen.add(name)
         lines.append(f"[mcp_servers.{json.dumps(name)}]")
         if mcp_approval(config, name) in {"ask", "allow"}:
             # Keep the SDK asking at its native boundary. The bridge resolves
@@ -287,15 +304,4 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
             ]
         else:
             raise ValueError(f"MCP server {name} requires url or command")
-    lines += native_telemetry_configuration(trace_attributes)
-    path = home / "config.toml"
-    with tempfile.NamedTemporaryFile(mode="w", dir=home, delete=False) as temporary:
-        if os.getenv("AGENTTEAMS_CODEX_PROMPT_ORIGIN_SIGNER"):
-            os.fchown(temporary.fileno(), 0, 1000)
-            os.fchmod(temporary.fileno(), 0o640)
-        temporary.write("\n".join(lines) + "\n")
-    Path(temporary.name).replace(path)
-    if (task_scope or {}).get('completion'):
-        context.append("你正在总体验收收尾。报告第一句明确写验收通过或需要返工，再列实际交付文件、必要验证证据及限制。正文保持简短，不重复整份需求、不堆砌长验收表格；完整细节保留在报告文件中。通过 task complete 提交真实验收报告，系统会在任务房间保留这段正文并回传原会话；过程折叠后仍须直接看到结论和产物。")
-    context.append("面向用户的开始说明、公开过程摘要、阶段结论和验收报告统一使用中文。发起任务时，系统会完整保存当前 Human 原文；create.spec 只补充本条输入以外不可缺少的前文，当前输入完整时省略 spec，不要复制或改写当前需求来填 spec。你无需发送独立的接收、保存、已通知等回执。")
-    return model, "\n\n".join(filter(None, context))
+    return lines
