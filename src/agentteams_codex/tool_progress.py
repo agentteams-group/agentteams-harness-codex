@@ -1,4 +1,5 @@
 """Project native tool items into the shared Matrix tool-card protocol."""
+import math
 import time
 
 from run_progress import progress_text, progress_value as bounded
@@ -29,7 +30,7 @@ class ToolProgress:
                 "blocks": [{"type": "error", "payload": {"kind": kind}, "message": text}]},
         }, f"codex:{self.event['event_id']}:{self.run_id}:end:{kind}")
 
-    def update(self, method, item):
+    def update(self, method, item, *, received_ns=None):
         if self.background:
             return
         kind, identity = item.get('type'), item.get('id')
@@ -48,6 +49,9 @@ class ToolProgress:
         if method not in {'item/started', 'item/completed'}:
             return
         now = int(time.time() * 1000)
+        # Stamp at the App Server reader so Matrix sends and queued events do
+        # not inflate the interval between the native tool notifications.
+        observed_ns = time.monotonic_ns() if received_ns is None else received_ns
         call = self.calls.setdefault(identity, {'item': {}})
         call['item'].update(item)
         item = call['item']
@@ -55,6 +59,7 @@ class ToolProgress:
             if 'started_at' in call:
                 return
             call['started_at'] = now
+            call['started_ns'] = observed_ns
         if kind == 'commandExecution':
             name = 'execute_command'
             arguments = {key: item[key] for key in ('command', 'cwd') if key in item}
@@ -81,8 +86,14 @@ class ToolProgress:
         if 'started_at' in call:
             block['started_at'] = call['started_at']
         if status != 'running':
-            duration = item.get('durationMs')
-            block['finished_at'] = call['started_at'] + duration if 'started_at' in call and isinstance(duration, (int, float)) and duration >= 0 else now
+            block['finished_at'] = now
+            if 'started_at' in call:
+                duration = item.get('durationMs')
+                if not isinstance(duration, (int, float)) or not math.isfinite(duration) or duration <= 0:
+                    duration = max(0, observed_ns - call['started_ns']) / 1_000_000
+                # Matrix canonical JSON only admits integer timestamps.
+                elapsed_ms = max(1, round(duration)) if duration > 0 else 0
+                block['finished_at'] = call['started_at'] + elapsed_ms
         if method == 'item/completed':
             if item.get('error'):
                 result = {'error': item['error'], 'result': result}

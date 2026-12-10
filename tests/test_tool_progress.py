@@ -23,8 +23,9 @@ class ToolProgressTests(unittest.TestCase):
     def test_command_start_and_finish_edit_one_card_with_actual_details(self):
         item = {"type": "commandExecution", "id": "call-1", "command": "node --test", "cwd": "/workspace"}
         with patch("agentteams_codex.tool_progress.time.time", side_effect=[100, 102.5]):
-            self.progress.update("item/started", item)
-            self.progress.update("item/completed", {**item, "status": "completed", "exitCode": 0, "aggregatedOutput": "24 tests passed"})
+            self.progress.update("item/started", item, received_ns=100_000_000_000)
+            self.progress.update("item/completed", {**item, "status": "completed", "exitCode": 0, "aggregatedOutput": "24 tests passed"},
+                                 received_ns=102_500_000_000)
         start, edit = self.content(0), self.content(1)
         block = start["org.agentteams.run"]["blocks"][0]
         self.assertEqual(block["tool_name"], "execute_command")
@@ -105,3 +106,13 @@ class ToolProgressTests(unittest.TestCase):
             self.progress.update('item/completed', {**item, 'status': 'completed', 'durationMs': 2400})
         block = self.content()['m.new_content']['org.agentteams.run']['blocks'][0]
         self.assertEqual(block['finished_at'] - block['started_at'], 2400)
+
+    def test_zero_sdk_duration_uses_receipt_time_without_matrix_delivery_delay(self):
+        item = {'type': 'commandExecution', 'id': 'fast', 'command': 'true'}
+        with patch('agentteams_codex.tool_progress.time.time', side_effect=[100, 105]):
+            self.progress.update('item/started', item, received_ns=1_000_000_000)
+            self.progress.update('item/completed', {**item, 'status': 'completed', 'exitCode': 0, 'durationMs': 0},
+                                 received_ns=1_008_200_000)
+        block = self.content()['m.new_content']['org.agentteams.run']['blocks'][0]
+        self.assertIsInstance(block['finished_at'], int)
+        self.assertEqual(block['finished_at'] - block['started_at'], 8)
