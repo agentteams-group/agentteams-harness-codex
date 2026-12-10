@@ -20,6 +20,8 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import yaml
+
 from .client import Client, CodexError, completed_answer
 from .native_input import rollout_digest, checkpoint_rows_present, saved_message
 from .input_barrier import InputBarrier, ENV as BARRIER_ENV
@@ -27,7 +29,7 @@ from .admission import Scope as NativeScope, ENV as SCOPE_ENV, COMMAND_ENV as AD
 from .managed_matrix import ManagedMatrix
 from .tool_hook import require_hooks
 from .tool_progress import ToolProgress, run_id
-from .config import managed_worker, native_approval_policy, prepare, read_runtime, sync_assigned_skills, _role
+from .config import managed_worker, mcp_config_lines, native_approval_policy, prepare, read_runtime, sync_assigned_skills, _role
 from .user_prompt import workspace_prompt_for_turn
 from agentteams_prompt_origin import PromptInputs
 from .protected_turn import ProtectedTurns
@@ -44,6 +46,7 @@ except ImportError:
 # The transport and file helpers are consumed unchanged from a pinned AT
 # commit. Runtime execution and Codex state belong to this repository.
 from agentteams_receipts import Receipts, completed_turns
+from worker_runtime_config import WORKER_CONFIG_REFRESH_SECONDS, refresh_worker_snapshot
 from matrix_channel import MatrixClient, matrix_events, matrix_transaction_id
 try:
     from autonomous_checks import tracks_native_activity
@@ -544,6 +547,36 @@ class Bridge:
             self.matrix = MatrixClient(os.environ["AGENTTEAMS_MATRIX_URL"], os.environ["AGENTTEAMS_WORKER_MATRIX_TOKEN"])
             sync_assigned_skills(self.config, self.home, self.plugin)
 
+    def watch_runtime_config(self):
+        prefix = os.getenv("AGENTTEAMS_STORAGE_PREFIX")
+        if not prefix:
+            return
+
+        def validate(candidate):
+            config = read_runtime(candidate)
+            _role(config)
+            mcp_config_lines(config)
+            _, rooms = runtime_matrix_context(candidate, self.name, os.environ["AGENTTEAMS_MATRIX_DOMAIN"])
+            if not rooms:
+                raise ValueError("runtime.yaml has no Matrix rooms")
+            return config
+
+        while not self.stop.is_set():
+            try:
+                with self.config_lock:
+                    changed = refresh_worker_snapshot(self.runtime_path, prefix, self.name, validate)
+                    if changed is not None:
+                        self.config = changed
+                        self.refresh_context()
+                        trace_event("runtime.config_refreshed", generation=changed.get("metadata", {}).get("generation"))
+                    else:
+                        warnings = self.home / "skill-warnings.json"
+                        if warnings.is_file() and json.loads(warnings.read_text()):
+                            sync_assigned_skills(self.config, self.home, self.plugin)
+            except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError, yaml.YAMLError) as error:
+                trace_event("runtime.config_refresh_failed", error_type=type(error).__name__)
+            self.stop.wait(WORKER_CONFIG_REFRESH_SECONDS)
+
     def persist_codex(self, *, include_workspace=True):
         prefix = os.getenv("AGENTTEAMS_STORAGE_PREFIX")
         if prefix and include_workspace:
@@ -775,28 +808,9 @@ class Bridge:
 
     def poll(self):
         while not self.stop.is_set():
-            stage = "config.refresh"
+            stage = "receipts.flush"
             try:
                 self.flush_question_receipts()
-                prefix = os.getenv("AGENTTEAMS_STORAGE_PREFIX")
-                if prefix:
-                    temporary = self.runtime_path.with_suffix(".incoming")
-                    mc(
-                        "cp",
-                        f"{prefix}/agents/{self.name}/runtime/runtime.yaml",
-                        str(temporary),
-                    )
-                    if temporary.read_bytes() != self.runtime_path.read_bytes():
-                        read_runtime(temporary)
-                        temporary.replace(self.runtime_path)
-                        self.config = read_runtime(self.runtime_path)
-                        self.refresh_context()
-                    else:
-                        temporary.unlink()
-                        warnings = self.home / "skill-warnings.json"
-                        if warnings.is_file() and json.loads(warnings.read_text()):
-                            with self.config_lock:
-                                sync_assigned_skills(self.config, self.home, self.plugin)
                 if getattr(self, "managed", None):
                     stage = "matrix.shared_sync"
                     queued, failures = self.managed.poll()
@@ -1672,6 +1686,8 @@ class Bridge:
                 self.stop.wait(2)
         if self.stop.is_set():
             return
+        if os.getenv("AGENTTEAMS_STORAGE_PREFIX"):
+            threading.Thread(target=self.watch_runtime_config, daemon=True).start()
         threading.Thread(target=self.poll, daemon=True).start()
         if self.managed or self.manager_receipts:
             while not self.stop.is_set() and not self.scan_ready.wait(0.5):

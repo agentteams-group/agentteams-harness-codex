@@ -30,6 +30,38 @@ from agentteams_codex.client import CodexError
 
 
 class StateTests(unittest.TestCase):
+    def test_runtime_watch_retries_after_an_error_without_replacing_the_live_config(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bridge = Bridge.__new__(Bridge)
+            bridge.name = "worker"
+            bridge.home = Path(directory)
+            bridge.runtime_path = bridge.home / "runtime.yaml"
+            bridge.config_lock = threading.RLock()
+            bridge.stop = Mock()
+            bridge.stop.is_set.side_effect = [False, False, True]
+            old = {"metadata": {"generation": 1}}
+            new = {"metadata": {"generation": 2}}
+            bridge.config = old
+            bridge.refresh_context = Mock()
+
+            def refresh(*args):
+                self.assertIs(bridge.config, old)
+                if refresh.attempts == 0:
+                    refresh.attempts += 1
+                    raise OSError("temporary storage failure")
+                return new
+
+            refresh.attempts = 0
+            with patch.dict(os.environ, {"AGENTTEAMS_STORAGE_PREFIX": "fixture/worker"}), \
+                    patch("agentteams_codex.bridge.refresh_worker_snapshot", side_effect=refresh), \
+                    patch("agentteams_codex.bridge.trace_event") as trace:
+                bridge.watch_runtime_config()
+
+            self.assertIs(bridge.config, new)
+            bridge.refresh_context.assert_called_once_with()
+            trace.assert_any_call("runtime.config_refresh_failed", error_type="OSError")
+            self.assertEqual([call.args for call in bridge.stop.wait.call_args_list], [(5,), (5,)])
+
     def test_worker_starts_every_ready_room_while_preserving_room_order(self):
         with tempfile.TemporaryDirectory() as directory:
             bridge = Bridge.__new__(Bridge)
