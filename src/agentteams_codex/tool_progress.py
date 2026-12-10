@@ -14,15 +14,27 @@ def run_id(event):
 
 
 class ToolProgress:
-    def __init__(self, matrix, event, run_id):
+    def __init__(self, matrix, event, run_id, *, defer=False):
         self.matrix, self.event, self.run_id = matrix, event, run_id
         self.calls = {}
-        self.background = ((event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {})
-                           .get("kind") == "assistant_digest")
+        # An automatic reply can end silently. Keep only the latest card per
+        # item up to the point where this turn has a visible result.
+        self.pending = {} if defer else None
+        self.background = bool(event.get("leader_intake")) or (
+            (event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {})
+            .get("kind") == "assistant_digest")
 
-    def finish(self, kind):
-        if self.background:
+    def _publish(self, key, content, transaction):
+        if self.pending is not None:
+            self.pending[key] = (content, transaction)
+            return None
+        return self.matrix.send_content(self.event["room_id"], content, transaction)
+
+    def finish(self, kind, *, silent=False):
+        if self.background or silent:
             return
+        for content, transaction in (self.pending or {}).values():
+            self.matrix.send_content(self.event["room_id"], content, transaction)
         text = {"quiet": "本轮已结束", "cancelled": "本轮已停止", "failed": "本轮执行已中断，请核查失败记录"}[kind]
         self.matrix.send_content(self.event["room_id"], {
             "msgtype": "m.notice", "body": text, "org.agentteams.progress_only": True,
@@ -41,7 +53,7 @@ class ToolProgress:
                     'org.agentteams.progress_only': True, 'm.mentions': {'user_ids': []},
                     'org.agentteams.run': {'version': '1', 'run_id': self.run_id,
                         'blocks': [{'type': 'thinking', 'content': progress_text(text)}]}}
-                self.matrix.send_content(self.event['room_id'], content,
+                self._publish(("summary", identity), content,
                     f"codex:{self.event['event_id']}:{self.run_id}:summary:{identity}")
             return
         if kind not in {'commandExecution', 'mcpToolCall', 'fileChange'} or not identity:
@@ -107,7 +119,7 @@ class ToolProgress:
         if call.get('event_id'):
             content = {**content, 'm.new_content': content,
                        'm.relates_to': {'rel_type': 'm.replace', 'event_id': call['event_id']}}
-        event_id = self.matrix.send_content(self.event['room_id'], content,
+        event_id = self._publish(("tool", identity), content,
             f"codex:{self.event['event_id']}:{self.run_id}:tool:{identity}:{method}")
         if not call.get('event_id') and event_id:
             call['event_id'] = event_id

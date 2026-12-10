@@ -208,7 +208,24 @@ class Client:
         self.close()
 
 
-def completed_answer(thread, event_id, *, terminal_only=False):
+def collect_answer(answers, item, *, allow_empty=False):
+    kind = item.get("type")
+    if kind == "agentMessage" and item.get("phase") != "commentary":
+        answers.append(item.get("text", ""))
+    elif allow_empty and kind in {"commandExecution", "mcpToolCall", "fileChange"}:
+        # A reply-optional turn does not publish unlabelled narration that
+        # preceded a tool call. A later final answer can still be public.
+        answers.clear()
+
+
+def final_answer(answers, *, allow_empty=False):
+    if answers and answers[-1].strip() == "NO_REPLY":
+        return "NO_REPLY"
+    answer = "\n".join(filter(None, answers))
+    return answer if allow_empty or answer.strip() else "Codex completed the task."
+
+
+def completed_answer(thread, event_id, *, terminal_only=False, allow_empty=False):
     """Recover only terminal turns belonging to this Matrix event."""
     marker = f"[AgentTeams event {event_id}]"
     for turn in reversed(thread.get("turns", [])):
@@ -220,13 +237,10 @@ def completed_answer(thread, event_id, *, terminal_only=False):
             continue
         status = turn.get("status")
         if status == "completed":
-            answer = "\n".join(
-                item.get("text", "")
-                for item in turn.get("items", [])
-                if item.get("type") == "agentMessage"
-                and item.get("phase") != "commentary"
-            )
-            return answer or "Codex completed the task."
+            answers = []
+            for item in turn.get("items", []):
+                collect_answer(answers, item, allow_empty=allow_empty)
+            return final_answer(answers, allow_empty=allow_empty)
         if terminal_only:
             return None
         return f"Codex turn {turn.get('id', '')} was {status}; execution was not replayed. Send a new message to continue."

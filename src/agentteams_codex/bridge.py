@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import yaml
 
-from .client import Client, CodexError, completed_answer
+from .client import Client, CodexError, collect_answer, completed_answer, final_answer
 from .native_input import rollout_digest, checkpoint_rows_present, saved_message
 from .input_barrier import InputBarrier, ENV as BARRIER_ENV
 from .admission import Scope as NativeScope, ENV as SCOPE_ENV, COMMAND_ENV as ADMISSION_COMMAND_ENV, locked
@@ -1002,7 +1002,28 @@ class Bridge:
         if event.get("message_execution"):
             environment["AGENTTEAMS_CODEX_MESSAGE_EXECUTION"] = json.dumps(event["message_execution"])
             thread_id = event["thread_id"]
+        task_identity = event.get("recovery")
+        automatic_agent_reply = (not task_identity and not event.get("coordination_session")
+                                 and event.get("auto_source_mention") is True and event["sender"] in self.agent_ids)
+        allow_empty_reply = bool(event.get("leader_intake") or automatic_agent_reply)
         reminder_context = self.assistant_reminder_context(event)
+        if automatic_agent_reply:
+            reminder_context += (
+                "This response from a registered Agent automatically addressed you. Decide whether it needs further action. "
+                "If it merely answers your previous question, shares a result that needs no review, or closes a conversation, "
+                "end with an empty final answer. Avoid a receipt, thanks, restatement or closing note. "
+                "If it asks a substantive question, raises a blocker, needs a decision or requires an update you owe the human, "
+                "take the next step and send only what is needed.\n"
+            )
+        if intake := event.get("leader_intake"):
+            from leader_room_input import TRIAGE_INSTRUCTIONS
+
+            instructions += "\n\n" + TRIAGE_INSTRUCTIONS
+            reminder_context += f"{TRIAGE_INSTRUCTIONS}\n"
+            reminder_context += "When delegating in this room, use the Worker's full Matrix ID so the mention delivers.\n"
+            if task_id := intake.get("taskId"):
+                reminder_context += f"Current Task ID: {task_id}\n"
+            reminder_context += "Original human message follows:\n"
         text, image = event["body"], None
         if reminder_context and text.startswith("> <@"):
             text = re.sub(r"^(?:> [^\r\n]*\r?\n)+\r?\n", "", text, count=1)
@@ -1053,7 +1074,9 @@ class Bridge:
                 self.managed.commit_for_turn(client, thread_id, event)
                 if event.get("message_execution"):
                     self.managed.remember_message(event, thread_id)
-            recovered = completed_answer(thread, event["event_id"], terminal_only=bool(event.get("message_execution") or event.get("recovery")))
+            recovered = completed_answer(thread, event["event_id"],
+                                         terminal_only=bool(event.get("message_execution") or task_identity),
+                                         allow_empty=allow_empty_reply)
             if recovered is not None:
                 presentation = native_scope.presentation()
                 if presentation is None:
@@ -1063,6 +1086,9 @@ class Bridge:
                     self.journal.save()
                     self.finish_task_delivery(client, event, record, native_scope, thread_id)
                     return native_scope.reply() or recovered
+                if event.get("leader_intake"):
+                    from leader_room_input import leader_result
+                    return leader_result(recovered)
                 return recovered
             if record.get("status") == "running" and not (event.get("recovery") or event.get("message_execution")):
                 # The original start may have reached the model before a crash.
@@ -1089,12 +1115,12 @@ class Bridge:
             group_stop = None
             group_inputs = []
             direct_steers = {}
-            task_identity = event.get("recovery")
             advertise_task = bool(task_identity and not direct and find_spec("group_matrix"))
             next_task_advertisement = 0.0
             if direct:
                 self.execution_status(event, "running")
-            elif (event.get("message_execution") and not event.get("recovery")
+            elif (event.get("message_execution") and not task_identity and not event.get("leader_intake")
+                    and not automatic_agent_reply
                     and not event.get("coordination_session") and find_spec("group_matrix")):
                 from group_matrix import GroupRun
                 group = GroupRun.start("codex", event["room_id"], event["sender"], run_id(event),
@@ -1105,7 +1131,8 @@ class Bridge:
             answers = []
             timeout = os.getenv("CODEX_TASK_TIMEOUT_SECONDS")
             deadline = time.monotonic() + int(timeout) if timeout else None
-            tool_progress = ToolProgress(self.matrix, event, run_id(event))
+            tool_progress = ToolProgress(self.matrix, event, run_id(event), defer=allow_empty_reply)
+            silent = False
             try:
                 while not self.stop.is_set():
                     input_barrier.serve(client, thread_id, turn["id"],
@@ -1335,12 +1362,7 @@ class Bridge:
                                 }
                             )
                     if method == "item/completed":
-                        item = params.get("item", {})
-                        if (
-                            item.get("type") == "agentMessage"
-                            and item.get("phase") != "commentary"
-                        ):
-                            answers.append(item.get("text", ""))
+                        collect_answer(answers, params.get("item", {}), allow_empty=allow_empty_reply)
                     show_tools = (
                         not config.get("desired", {})
                         .get("channels", {})
@@ -1377,10 +1399,12 @@ class Bridge:
                                 self.journal.save()
                                 self.finish_task_delivery(client, event, record, native_scope, thread_id)
                                 return native_scope.reply()
-                            return (
-                                "\n".join(filter(None, answers))
-                                or "Codex completed the task."
-                            )
+                            answer = final_answer(answers, allow_empty=allow_empty_reply)
+                            if event.get("leader_intake"):
+                                from leader_room_input import leader_result
+                                answer = leader_result(answer)
+                            silent = not task_identity and answer.strip() in {"", "NO_REPLY"}
+                            return answer
                         if terminal["status"] == "interrupted":
                             record["stopped"] = True
                             if group_stop and task_identity:
@@ -1427,7 +1451,8 @@ class Bridge:
                                          "" if state == "interrupted" else "run_ended")
                     group.close({"completed": "completed", "interrupted": "stopped"}.get(state, "failed"))
                 try:
-                    tool_progress.finish("quiet" if state == "completed" else "cancelled" if state == "interrupted" else "failed")
+                    tool_progress.finish("quiet" if state == "completed" else "cancelled" if state == "interrupted" else "failed",
+                                         silent=silent)
                 except Exception as error:
                     trace_event("progress.delivery_failed", event_id=event["event_id"], error_type=type(error).__name__)
                 self.room_turns.pop(event["room_id"], None)
@@ -1527,6 +1552,11 @@ class Bridge:
                     record["answer"] = f"Codex execution failed ({type(error).__name__}): {error}"
                     record["error"] = type(error).__name__
             self.journal.save()
+        if record["answer"].strip() in {"", "NO_REPLY"}:
+            self.persist_codex()
+            record["status"] = "completed"
+            self.journal.save()
+            return
         if "outputs" not in record:
             try:
                 self.persist_codex()

@@ -11,6 +11,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "src"),
                 str(root / "deepseek-harness/scripts") if (root / "deepseek-harness").exists() else str(root)]
 from agentteams_codex.bridge import Journal, actionable_events
 from agentteams_codex.managed_matrix import ManagedMatrix
+from agentteams_codex.tool_progress import ToolProgress
 from agentteams_codex.tool_hook import checkpoint_tool, confirm_native_tool
 from agentteams_receipts import Receipts
 from task_recovery import RecoveryConflict
@@ -18,6 +19,61 @@ from worker_matrix_state import matrix_event_key
 
 
 class ManagedTests(unittest.TestCase):
+    def test_unmentioned_human_message_uses_leader_intake_without_mutating_event(self):
+        managed = ManagedMatrix.__new__(ManagedMatrix)
+        room = "!team:test"
+        managed.joined = {room}
+        managed.decode = actionable_events
+        managed.bridge = Mock(user_id="@leader:test", agent_ids={"@worker:test"}, rooms={room: "team"},
+                              config={"member": {"role": "team_leader"}})
+        raw = {"type": "m.room.message", "event_id": "$input", "sender": "@human:test",
+               "content": {"msgtype": "m.text", "body": "Please update the result"}}
+        with patch.dict(os.environ, {"AGENTTEAMS_MATRIX_DOMAIN": "test"}), patch(
+            "agentteams_codex.managed_matrix.leader_room_input", return_value={"eligible": True},
+        ) as route:
+            event = managed.event(room, raw)
+            self.assertEqual(event["leader_intake"], {"eligible": True})
+            self.assertEqual(event["body"], raw["content"]["body"])
+            self.assertNotIn("m.mentions", raw["content"])
+            self.assertEqual(managed.bridge.rooms[room], "team")
+            route.assert_called_once()
+            managed.bridge.config["member"]["role"] = "worker"
+            self.assertIsNone(managed.event(room, raw))
+            route.assert_called_once()
+
+    def test_saved_no_reply_closes_leader_intake_without_any_room_message(self):
+        managed = ManagedMatrix.__new__(ManagedMatrix)
+        event = {"leader_intake": {"eligible": True}, "shared_key": "key",
+                 "room_id": "!team:test", "event_id": "$input"}
+        managed.bridge = Mock()
+        managed.matrix = Mock()
+        managed.matrix.message.return_value = {"recovery": "deliver"}
+        managed.matrix.message_claim.return_value = {"recovery": "deliver", "identity": {},
+            "saved_result": "NO_REPLY"}
+        with patch("agentteams_codex.managed_matrix.publish_raw_saved") as send:
+            managed.message_turn({"event": event})
+        send.assert_not_called()
+        managed.matrix.message_complete.assert_called_once_with({})
+        wire = Mock()
+        progress = ToolProgress(wire, event, "run")
+        progress.update("item/completed", {"type": "reasoning", "id": "thought", "summary": ["done"]})
+        progress.finish("quiet")
+        wire.send_content.assert_not_called()
+
+    def test_saved_no_reply_to_worker_is_silent_without_leader_intake(self):
+        managed = ManagedMatrix.__new__(ManagedMatrix)
+        event = {"shared_key": "key", "room_id": "!task:test", "event_id": "$worker",
+                 "sender": "@worker:test", "auto_source_mention": True}
+        managed.bridge = Mock()
+        managed.matrix = Mock()
+        managed.matrix.message.return_value = {"recovery": "deliver"}
+        managed.matrix.message_claim.return_value = {"recovery": "deliver", "identity": {},
+            "saved_result": "  NO_REPLY\n"}
+        with patch("agentteams_codex.managed_matrix.publish_raw_saved") as send:
+            managed.message_turn({"event": event})
+        send.assert_not_called()
+        managed.matrix.message_complete.assert_called_once_with({})
+
     def test_history_degradation_dispatches_new_work_replies_and_does_not_block_scan(self):
         legacy, degraded, active, healthy = "!legacy:t", "!degraded:t", "!active:t", "!healthy:t"
         def coverage(**details):
