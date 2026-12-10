@@ -65,5 +65,6 @@ COPY health_adapter.py /opt/agentteams/health_adapter.py
 RUN printf '#!/bin/sh\nexec /opt/venv/bin/python /opt/agentteams/health_adapter.py "$@"\n' > /opt/agentteams/harness-health \
     && chmod 0755 /opt/agentteams/harness-health
 
+ENV AGENTTEAMS_WORKER_SKILL_HOT_RELOAD=1
 LABEL io.agentteams.harness.prompt-source="workspace-v1"
 ENTRYPOINT ["/usr/bin/tini", "--", "/opt/agentteams/entrypoint.sh"]
