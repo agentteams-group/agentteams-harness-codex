@@ -1003,6 +1003,13 @@ class Bridge:
             environment["AGENTTEAMS_CODEX_MESSAGE_EXECUTION"] = json.dumps(event["message_execution"])
             thread_id = event["thread_id"]
         reminder_context = self.assistant_reminder_context(event)
+        if intake := event.get("leader_intake"):
+            from leader_room_input import TRIAGE_INSTRUCTIONS
+
+            reminder_context += f"{TRIAGE_INSTRUCTIONS}\n"
+            if task_id := intake.get("taskId"):
+                reminder_context += f"Current Task ID: {task_id}\n"
+            reminder_context += "Original human message follows:\n"
         text, image = event["body"], None
         if reminder_context and text.startswith("> <@"):
             text = re.sub(r"^(?:> [^\r\n]*\r?\n)+\r?\n", "", text, count=1)
@@ -1094,7 +1101,7 @@ class Bridge:
             next_task_advertisement = 0.0
             if direct:
                 self.execution_status(event, "running")
-            elif (event.get("message_execution") and not event.get("recovery")
+            elif (event.get("message_execution") and not event.get("recovery") and not event.get("leader_intake")
                     and not event.get("coordination_session") and find_spec("group_matrix")):
                 from group_matrix import GroupRun
                 group = GroupRun.start("codex", event["room_id"], event["sender"], run_id(event),

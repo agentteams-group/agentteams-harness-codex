@@ -9,6 +9,7 @@ import time
 from urllib.error import HTTPError
 
 from agentteams_receipts import Receipts
+from leader_room_input import leader_room_input
 from matrix_channel import matrix_transaction_id
 from matrix_bridge import (changed_outbox_files, reply_mention_user_ids, snapshot_outbox,
                            source_agent_reply_user_id, workspace_output_path)
@@ -87,7 +88,18 @@ class ManagedMatrix:
             allowed = set(allow)
         payload = {"rooms": {"join": {room: {"timeline": {"events": [raw]}}}}}
         events = self.decode(payload, bridge.rooms, bridge.user_id, bridge.agent_ids, allowed)
-        return events[0] if events else None
+        if events:
+            return events[0]
+        if (personal or bridge.config.get("member", {}).get("role") != "team_leader"
+                or (allowed is not None and raw.get("sender") not in allowed)):
+            return None
+        intake = leader_room_input(room, raw, bridge.user_id, bridge.agent_ids, bridge.matrix.request)
+        if not intake:
+            return None
+        # Reuse the text decoder after the Controller authorized the alternative
+        # group ingress. The retained Matrix event and room type stay unchanged.
+        events = self.decode(payload, {room: "personal"}, bridge.user_id, bridge.agent_ids, allowed)
+        return {**events[0], "leader_intake": intake} if events else None
 
     def classify(self, room, raw):
         event = self.event(room, raw)
@@ -383,8 +395,11 @@ class ManagedMatrix:
                     record["status"] = "completed"
                     self.bridge.journal.save()
                     return
-                outputs = changed_outbox_files(workspace, record["outbox_before"])
-                claim = self.save_outputs(identity, event, answer, outputs, workspace=workspace)
+                if event.get("leader_intake") and answer.strip() == "NO_REPLY":
+                    claim = matrix.message_save_reply(identity, "NO_REPLY")
+                else:
+                    outputs = changed_outbox_files(workspace, record["outbox_before"])
+                    claim = self.save_outputs(identity, event, answer, outputs, workspace=workspace)
         if claim["recovery"] != "deliver":
             return
         if (event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {}).get("kind") == "assistant_digest":
@@ -392,7 +407,8 @@ class ManagedMatrix:
             record["status"] = "completed"
             self.bridge.journal.save()
             return
-        if record.get("task_presentation") == "":
+        if (record.get("task_presentation") == ""
+                or (event.get("leader_intake") and claim.get("saved_result") == "NO_REPLY")):
             # The canonical receipt stays in durable execution/native history.
             # A silent control phase produces no Matrix chat event at all.
             matrix.message_complete(identity)

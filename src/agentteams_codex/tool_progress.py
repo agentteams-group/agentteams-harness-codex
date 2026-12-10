@@ -17,8 +17,9 @@ class ToolProgress:
     def __init__(self, matrix, event, run_id):
         self.matrix, self.event, self.run_id = matrix, event, run_id
         self.calls = {}
-        self.background = ((event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {})
-                           .get("kind") == "assistant_digest")
+        self.background = bool(event.get("leader_intake")) or (
+            (event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {})
+            .get("kind") == "assistant_digest")
 
     def finish(self, kind):
         if self.background:
