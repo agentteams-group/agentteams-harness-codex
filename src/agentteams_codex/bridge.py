@@ -1343,7 +1343,7 @@ class Bridge:
                                         error=item.get("error") or ((item.get("aggregatedOutput") or "")[:4096] if failed else None), exit_code=item.get("exitCode"))
                     if method in {"item/started", "item/completed"} and (show_tools or params.get("item", {}).get("type") in {"reasoning", "agentMessage"}):
                         try:
-                            tool_progress.update(method, params.get("item", {}))
+                            tool_progress.update(method, params.get("item", {}), received_ns=message.get("_agentteams_received_ns"))
                         except Exception as error:
                             trace_event("progress.delivery_failed", event_id=event["event_id"], error_type=type(error).__name__)
                     if (

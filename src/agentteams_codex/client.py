@@ -87,7 +87,11 @@ class Client:
     def _read(self):
         try:
             for line in self.proc.stdout:
-                self.messages.put(json.loads(line))
+                received_ns = time.monotonic_ns()
+                message = json.loads(line)
+                if message.get("method") in {"item/started", "item/completed"}:
+                    message["_agentteams_received_ns"] = received_ns
+                self.messages.put(message)
         except (ValueError, OSError) as error:
             self.messages.put(CodexError(f"invalid App Server stream: {error}"))
         finally:
