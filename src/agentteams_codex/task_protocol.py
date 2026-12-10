@@ -28,6 +28,8 @@ def prepare_turn(plugin, role, event, call=None):
     call = call or cli.run
     meta = event.get("_task_protocol_meta") or {}
     context = {"role": role, "sourceEvent": event["event_id"], "sourceRoom": event["room_id"], "sources": []}
+    if role == "team_leader" and event.get("leader_intake"):
+        context["leaderRoomInput"] = True
     notification = meta.get("teamharness_coordination")
     if notification:
         notification = dict(notification)
@@ -161,7 +163,12 @@ def main():
                 elif method == "tools/call" and request.get("params", {}).get("name") == "task":
                     result = task_response(request["params"].get("arguments", {}), context, plugin)
                 elif method == 'tools/call' and request.get('params', {}).get('name') in {tool['name'] for tool in other_tools}:
-                    result = server.call_tool(request['params']['name'], request['params'].get('arguments', {}))
+                    name = request['params']['name']
+                    arguments = request['params'].get('arguments', {})
+                    if name == "message" and context.get("leaderRoomInput"):
+                        result = server.call_tool(name, arguments, room_reply=(context["sourceRoom"], context["sourceEvent"]))
+                    else:
+                        result = server.call_tool(name, arguments)
                 else:
                     raise ValueError("unsupported native Task request")
             response = {"jsonrpc": "2.0", "id": identity, "result": result}
