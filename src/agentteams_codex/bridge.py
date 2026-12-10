@@ -1085,6 +1085,9 @@ class Bridge:
                     self.journal.save()
                     self.finish_task_delivery(client, event, record, native_scope, thread_id)
                     return native_scope.reply() or recovered
+                if event.get("leader_intake"):
+                    from leader_room_input import leader_result
+                    return leader_result(recovered)
                 return recovered
             if record.get("status") == "running" and not (event.get("recovery") or event.get("message_execution")):
                 # The original start may have reached the model before a crash.
@@ -1127,7 +1130,7 @@ class Bridge:
             answers = []
             timeout = os.getenv("CODEX_TASK_TIMEOUT_SECONDS")
             deadline = time.monotonic() + int(timeout) if timeout else None
-            tool_progress = ToolProgress(self.matrix, event, run_id(event), defer=automatic_agent_reply)
+            tool_progress = ToolProgress(self.matrix, event, run_id(event), defer=allow_empty_reply)
             silent = False
             try:
                 while not self.stop.is_set():
@@ -1396,6 +1399,9 @@ class Bridge:
                                 self.finish_task_delivery(client, event, record, native_scope, thread_id)
                                 return native_scope.reply()
                             answer = final_answer(answers, allow_empty=allow_empty_reply)
+                            if event.get("leader_intake"):
+                                from leader_room_input import leader_result
+                                answer = leader_result(answer)
                             silent = not task_identity and answer.strip() in {"", "NO_REPLY"}
                             return answer
                         if terminal["status"] == "interrupted":
