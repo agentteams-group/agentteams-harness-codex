@@ -395,7 +395,7 @@ class ManagedMatrix:
                     record["status"] = "completed"
                     self.bridge.journal.save()
                     return
-                if event.get("leader_intake") and answer.strip() == "NO_REPLY":
+                if answer.strip() == "NO_REPLY":
                     claim = matrix.message_save_reply(identity, "NO_REPLY")
                 else:
                     outputs = changed_outbox_files(workspace, record["outbox_before"])
@@ -407,8 +407,7 @@ class ManagedMatrix:
             record["status"] = "completed"
             self.bridge.journal.save()
             return
-        if (record.get("task_presentation") == ""
-                or (event.get("leader_intake") and claim.get("saved_result") == "NO_REPLY")):
+        if record.get("task_presentation") == "" or claim["saved_result"].strip() == "NO_REPLY":
             # The canonical receipt stays in durable execution/native history.
             # A silent control phase produces no Matrix chat event at all.
             matrix.message_complete(identity)

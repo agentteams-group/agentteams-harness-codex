@@ -68,6 +68,24 @@ class ToolProgressTests(unittest.TestCase):
         self.progress.update("item/started", {"type": "agentMessage", "id": "2"})
         self.matrix.send_content.assert_not_called()
 
+    def test_automatic_agent_reply_publishes_no_card_for_a_silent_turn(self):
+        progress = ToolProgress(self.matrix, self.event, "auto", defer=True)
+        progress.update("item/completed", {"type": "reasoning", "id": "summary", "summary": ["Check."]})
+        progress.finish("quiet", silent=True)
+        self.matrix.send_content.assert_not_called()
+
+    def test_automatic_agent_reply_with_an_answer_keeps_finished_tool_details(self):
+        progress = ToolProgress(self.matrix, self.event, "auto", defer=True)
+        item = {"type": "commandExecution", "id": "call", "command": "pwd"}
+        progress.update("item/started", item, received_ns=1_000_000_000)
+        progress.update("item/completed", {**item, "status": "completed", "exitCode": 0}, received_ns=1_021_000_000)
+        self.matrix.send_content.assert_not_called()
+        progress.finish("quiet")
+        self.assertEqual(self.matrix.send_content.call_count, 2)
+        block = self.content(0)["org.agentteams.run"]["blocks"][0]
+        self.assertEqual(block["status"], "succeeded")
+        self.assertEqual(block["finished_at"] - block["started_at"], 21)
+
     def test_redacts_and_bounds_arguments_and_results(self):
         with patch.dict(os.environ, {"MODEL_API_KEY": "private-key-123"}):
             self.progress.update("item/completed", {"type": "mcpToolCall", "id": "secret", "server": "api", "tool": "query", "status": "completed", "arguments": {"api_key": "do-not-show", "command": "curl -H 'Authorization: Bearer private-key-123'"}, "result": {"output": "private-key-123" + "x" * 20000}})

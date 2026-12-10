@@ -60,6 +60,20 @@ class ManagedTests(unittest.TestCase):
         progress.finish("quiet")
         wire.send_content.assert_not_called()
 
+    def test_saved_no_reply_to_worker_is_silent_without_leader_intake(self):
+        managed = ManagedMatrix.__new__(ManagedMatrix)
+        event = {"shared_key": "key", "room_id": "!task:test", "event_id": "$worker",
+                 "sender": "@worker:test", "auto_source_mention": True}
+        managed.bridge = Mock()
+        managed.matrix = Mock()
+        managed.matrix.message.return_value = {"recovery": "deliver"}
+        managed.matrix.message_claim.return_value = {"recovery": "deliver", "identity": {},
+            "saved_result": "  NO_REPLY\n"}
+        with patch("agentteams_codex.managed_matrix.publish_raw_saved") as send:
+            managed.message_turn({"event": event})
+        send.assert_not_called()
+        managed.matrix.message_complete.assert_called_once_with({})
+
     def test_history_degradation_dispatches_new_work_replies_and_does_not_block_scan(self):
         legacy, degraded, active, healthy = "!legacy:t", "!degraded:t", "!active:t", "!healthy:t"
         def coverage(**details):

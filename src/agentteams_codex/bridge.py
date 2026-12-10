@@ -1097,11 +1097,14 @@ class Bridge:
             group_inputs = []
             direct_steers = {}
             task_identity = event.get("recovery")
+            automatic_agent_reply = (event.get("auto_source_mention") is True
+                                     and event["sender"] in self.agent_ids)
             advertise_task = bool(task_identity and not direct and find_spec("group_matrix"))
             next_task_advertisement = 0.0
             if direct:
                 self.execution_status(event, "running")
-            elif (event.get("message_execution") and not event.get("recovery") and not event.get("leader_intake")
+            elif (event.get("message_execution") and not task_identity and not event.get("leader_intake")
+                    and not automatic_agent_reply
                     and not event.get("coordination_session") and find_spec("group_matrix")):
                 from group_matrix import GroupRun
                 group = GroupRun.start("codex", event["room_id"], event["sender"], run_id(event),
@@ -1112,7 +1115,8 @@ class Bridge:
             answers = []
             timeout = os.getenv("CODEX_TASK_TIMEOUT_SECONDS")
             deadline = time.monotonic() + int(timeout) if timeout else None
-            tool_progress = ToolProgress(self.matrix, event, run_id(event))
+            tool_progress = ToolProgress(self.matrix, event, run_id(event), defer=automatic_agent_reply and not task_identity)
+            silent = False
             try:
                 while not self.stop.is_set():
                     input_barrier.serve(client, thread_id, turn["id"],
@@ -1384,10 +1388,9 @@ class Bridge:
                                 self.journal.save()
                                 self.finish_task_delivery(client, event, record, native_scope, thread_id)
                                 return native_scope.reply()
-                            return (
-                                "\n".join(filter(None, answers))
-                                or "Codex completed the task."
-                            )
+                            answer = "\n".join(filter(None, answers)) or "Codex completed the task."
+                            silent = not task_identity and answer.strip() == "NO_REPLY"
+                            return answer
                         if terminal["status"] == "interrupted":
                             record["stopped"] = True
                             if group_stop and task_identity:
@@ -1434,7 +1437,8 @@ class Bridge:
                                          "" if state == "interrupted" else "run_ended")
                     group.close({"completed": "completed", "interrupted": "stopped"}.get(state, "failed"))
                 try:
-                    tool_progress.finish("quiet" if state == "completed" else "cancelled" if state == "interrupted" else "failed")
+                    tool_progress.finish("quiet" if state == "completed" else "cancelled" if state == "interrupted" else "failed",
+                                         silent=silent)
                 except Exception as error:
                     trace_event("progress.delivery_failed", event_id=event["event_id"], error_type=type(error).__name__)
                 self.room_turns.pop(event["room_id"], None)
@@ -1534,6 +1538,11 @@ class Bridge:
                     record["answer"] = f"Codex execution failed ({type(error).__name__}): {error}"
                     record["error"] = type(error).__name__
             self.journal.save()
+        if record["answer"].strip() == "NO_REPLY":
+            self.persist_codex()
+            record["status"] = "completed"
+            self.journal.save()
+            return
         if "outputs" not in record:
             try:
                 self.persist_codex()
