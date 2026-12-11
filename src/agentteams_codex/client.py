@@ -165,12 +165,13 @@ class Client:
             "turn"
         ]
 
-    def control(self, method, thread_id, turn_id, text=""):
+    def control(self, method, thread_id, turn_id, text="", *, image=None):
         params = {"threadId": thread_id}
         if method == "turn/steer":
-            params.update(
-                expectedTurnId=turn_id, input=[{"type": "text", "text": text}]
-            )
+            inputs = [{"type": "text", "text": text}]
+            if image is not None:
+                inputs.append({"type": "localImage", "path": str(image)})
+            params.update(expectedTurnId=turn_id, input=inputs)
         else:
             params["turnId"] = turn_id
         return self.request(method, params)

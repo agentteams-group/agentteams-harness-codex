@@ -254,6 +254,18 @@ class StateTests(unittest.TestCase):
             self.assertFalse(pending["event"]["control"])
             self.assertEqual(pending["event"]["body"], "additional input")
 
+    def test_image_steering_uses_native_input_without_interrupting(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge.matrix = Mock()
+        client = Mock()
+        workspace = Path("/agent/workspace")
+        image = workspace / "diagram.png"
+        source = {"event_id": "$image", "room_id": "!dm", "kind": "image"}
+        with patch("agentteams_codex.bridge.materialize_attachment", return_value=("inspect diagram.png", image)):
+            text = bridge.steer_input(client, "thread", "turn", source, "diagram.png", workspace)
+        self.assertIn("$image", text)
+        client.control.assert_called_once_with("turn/steer", "thread", "turn", text, image=image)
+
     def test_dashboard_supplements_steer_the_same_turn_in_order(self):
         with tempfile.TemporaryDirectory() as temporary:
             bridge = Bridge.__new__(Bridge)
