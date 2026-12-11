@@ -18,7 +18,7 @@ from task_recovery import Recovery, RecoveryConflict, RecoveryUnavailable
 from worker_matrix_delivery import confirm_bound
 from worker_matrix_history import history_blocking
 from worker_matrix_raw import RawWorkerSync, publish_raw_saved, raw_room_history, require_unencrypted_room
-from .tool_progress import run_id
+from .tool_progress import continuation_reply, run_id
 from worker_sessions import WorkerSessions
 from worker_matrix_state import WorkerMatrix, matrix_event_key
 
@@ -423,12 +423,13 @@ class ManagedMatrix:
         room = event["room_id"]
         text = claim["saved_result"]
         content = {"m.relates_to": {"m.in_reply_to": {"event_id": event["event_id"]}},
-                   "org.agentteams.run_id": run_id(event)}
+                   "org.agentteams.run_id": run_id(event), **continuation_reply(event, record)}
         if isinstance(record.get("task_presentation"), str):
             # Business replies use their durable business body; control-only
             # phases have completed without a Matrix message.
             content["org.agentteams.progress_only"] = True
             content["org.agentteams.run"] = {"version": "1", "run_id": run_id(event),
+                **content.get("org.agentteams.run", {}),
                 "blocks": [{"type": "text", "text": record["task_presentation"]}]}
         source = source_agent_reply_user_id(event, self.bridge.agent_ids, self.bridge.user_id)
         mentions = reply_mention_user_ids(event, text, self.bridge.agent_ids, self.bridge.user_id)

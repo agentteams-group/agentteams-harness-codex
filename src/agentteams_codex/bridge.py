@@ -2,6 +2,8 @@
 
 import json
 import hashlib
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, nullcontext
 from importlib.util import find_spec
 import os
@@ -28,8 +30,8 @@ from .input_barrier import InputBarrier, ENV as BARRIER_ENV
 from .admission import Scope as NativeScope, ENV as SCOPE_ENV, COMMAND_ENV as ADMISSION_COMMAND_ENV, locked
 from .managed_matrix import ManagedMatrix
 from .tool_hook import require_hooks
-from .tool_progress import ToolProgress, run_id
-from .config import managed_worker, mcp_config_lines, native_approval_policy, prepare, read_runtime, sync_assigned_skills, _role
+from .tool_progress import ToolProgress, continuation_reply, run_id
+from .config import managed_worker, mcp_config_lines, native_approval_policy, prepare, read_runtime, responses_gateway, sync_assigned_skills, _role
 from .user_prompt import workspace_prompt_for_turn
 from agentteams_prompt_origin import PromptInputs
 from .protected_turn import ProtectedTurns
@@ -46,6 +48,7 @@ except ImportError:
 # The transport and file helpers are consumed unchanged from a pinned AT
 # commit. Runtime execution and Codex state belong to this repository.
 from agentteams_receipts import Receipts, completed_turns
+from runtime_feedback import supplement_feedback
 from worker_runtime_config import WORKER_CONFIG_REFRESH_SECONDS, refresh_worker_snapshot
 from matrix_channel import MatrixClient, matrix_events, matrix_transaction_id
 try:
@@ -78,6 +81,7 @@ from matrix_bridge import (
 )
 
 MAX_STANDALONE_ATTEMPTS = 4
+SUPPLEMENT_FEEDBACK_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="supplement-feedback")
 
 
 def actionable_events(payload, rooms, user_id, agents, allowed_senders=None):
@@ -266,6 +270,7 @@ def supplement_text(event_id, body):
         f"[Matrix {event_id}]\n"
         "This is a supplement to the current request. "
         "Keep earlier requirements unless the user explicitly changes or withdraws them. "
+        "If the supplement changes what you will do next, post a brief public commentary update before continuing. "
         "Address the original request and all applicable supplements in one final response. "
         "Use separate sections for distinct deliverables.\n\n"
         f"{body}"
@@ -1132,9 +1137,46 @@ class Bridge:
             timeout = os.getenv("CODEX_TASK_TIMEOUT_SECONDS")
             deadline = time.monotonic() + int(timeout) if timeout else None
             tool_progress = ToolProgress(self.matrix, event, run_id(event), defer=allow_empty_reply)
+            feedback = None
+            latest_inputs = deque(maxlen=4)
+
+            def show_continuation(source):
+                nonlocal feedback
+                supplement_id = source["event_id"]
+                record["supplement_event_id"] = supplement_id
+                tool_progress.continue_after(supplement_id)
+                latest_inputs.append({"kind": source.get("kind", "text"), "text": source["body"][:3000]})
+                if tool_progress.background or allow_empty_reply or not environment["CODEX_GATEWAY_KEY"]:
+                    return
+                try:
+                    gateway = responses_gateway(config)
+                    if not gateway:
+                        return
+                    if feedback:
+                        feedback[1].cancel()
+                    context = {"original_request": event["body"][:3000],
+                               "latest_user_messages": list(latest_inputs),
+                               "tool_progress": tool_progress.recent_tool_states()}
+                    feedback = (supplement_id, SUPPLEMENT_FEEDBACK_POOL.submit(
+                        supplement_feedback, (gateway, environment["CODEX_GATEWAY_KEY"], model, "responses"), context))
+                except Exception as error:
+                    trace_event("supplement.feedback_failed", event_id=supplement_id, error_type=type(error).__name__)
+
+            def flush_feedback():
+                nonlocal feedback
+                if not feedback or not feedback[1].done():
+                    return
+                supplement_id, result = feedback
+                feedback = None
+                try:
+                    tool_progress.publish_feedback(supplement_id, result.result())
+                except Exception as error:
+                    trace_event("supplement.feedback_failed", event_id=supplement_id, error_type=type(error).__name__)
+
             silent = False
             try:
                 while not self.stop.is_set():
+                    flush_feedback()
                     input_barrier.serve(client, thread_id, turn["id"],
                         lambda frame: self.checkpoint_refreshed_input(record, frame),
                         context=task_context, home=self.home)
@@ -1159,6 +1201,7 @@ class Bridge:
                                     text = supplement_text(control["event_id"], control["body"])
                                     origin_revoked.set()
                                     client.control("turn/steer", thread_id, turn["id"], text)
+                                    show_continuation(control)
                                     group_inputs.append((control, text))
                                 else:
                                     client.control("turn/interrupt", thread_id, turn["id"])
@@ -1191,6 +1234,7 @@ class Bridge:
                                 origin_revoked.set()
                                 client.control("turn/steer", thread_id, turn["id"], text)
                                 if supplement:
+                                    show_continuation(source)
                                     if not source.get("control_execution"):
                                         direct_steers[source["event_id"]] = text
                                     self.journal.data["events"][source["event_id"]]["status"] = "completed"
@@ -1451,6 +1495,10 @@ class Bridge:
                                          "" if state == "interrupted" else "run_ended")
                     group.close({"completed": "completed", "interrupted": "stopped"}.get(state, "failed"))
                 try:
+                    if state == "completed" and not silent:
+                        flush_feedback()
+                    if feedback:
+                        feedback[1].cancel()
                     tool_progress.finish("quiet" if state == "completed" else "cancelled" if state == "interrupted" else "failed",
                                          silent=silent)
                 except Exception as error:
@@ -1582,7 +1630,7 @@ class Bridge:
         source = source_agent_reply_user_id(event, self.agent_ids, self.user_id)
         content = {"msgtype": "m.text", "body": record["answer"],
                    "m.relates_to": {"m.in_reply_to": {"event_id": event_id}},
-                   "org.agentteams.run_id": run_id(event)}
+                   "org.agentteams.run_id": run_id(event), **continuation_reply(event, record)}
         if event.get("coordination_session"):
             content["org.agentteams.progress_only"] = True
         else:
