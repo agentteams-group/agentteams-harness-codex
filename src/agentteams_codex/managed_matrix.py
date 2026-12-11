@@ -20,7 +20,7 @@ from worker_matrix_history import history_blocking
 from worker_matrix_raw import RawWorkerSync, publish_raw_saved, raw_room_history, require_unencrypted_room
 from .tool_progress import continuation_reply, run_id
 from worker_sessions import WorkerSessions
-from worker_matrix_state import WorkerMatrix, matrix_event_key
+from worker_matrix_state import WorkerMatrix, dispatch_input, matrix_event_key
 
 from .admission import NativeAdmissionBlocked
 from .native_input import commit_source, rollout_digest, rollout_path
@@ -181,7 +181,7 @@ class ManagedMatrix:
                                        and requires_room_history(item, self.bridge.user_id)):
             return None
         self.raw.require_room(room)
-        raw = {**item["input"], "room_id": room, "event_id": item["event_id"]}
+        raw = {**dispatch_input(item)["input"], "room_id": room, "event_id": item["event_id"]}
         event = self.event(room, raw)
         if not event or (item["intent"] == "task_notification" and item.get("native_commit")):
             return None

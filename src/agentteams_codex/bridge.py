@@ -302,6 +302,7 @@ class Bridge:
         self.managed = ManagedMatrix(self, actionable_events) if managed_worker() else None
         self.manager_receipts = (Receipts(self.home.parent)
             if self.config.get("member", {}).get("role") == "manager" else None)
+        self.manager_receipt_wake = threading.Event() if self.manager_receipts else None
         self.scan_ready = threading.Event()
         self.handoff_scanned = False
 
@@ -739,11 +740,10 @@ class Bridge:
                 if not body.strip():
                     return True
                 self.journal.ingest([{**event, "control": True}], self.journal.data["cursor"])
-            verb = ("/redirect" if event.get("kind") == "image" else "/steer") if control["action"] == "steer" else "/cancel"
+            verb = "/steer" if control["action"] == "steer" else "/cancel"
             argument = body
         if verb not in {"/cancel", "/steer", "/approve", "/reject", "/answer"}:
-            if verb != "/redirect" or control is None:
-                return False
+            return False
         admin = self.config.get("team", {}).get("admin", {}).get("matrixUserId")
         if not active or event["room_id"] != active["event"]["room_id"]:
             self.reply(event, "No Codex turn is active in this room.", "control")
@@ -768,6 +768,8 @@ class Bridge:
                     active.get("turn_id"),
                 )
             )
+            if control and verb == "/steer":
+                self.acknowledge_inbox_input(event)
         return True
 
     def direct_member(self, event):
@@ -786,7 +788,7 @@ class Bridge:
         self.matrix.send_content(event["room_id"], {
             "msgtype": "m.notice", "body": {"running": "正在执行", "stopping": "正在停止", "stopped": "已停止", "completed": "本轮已结束", "failed": "执行失败"}[status],
             "com.agentteams.execution": {"run_id": event["event_id"], "status": status,
-                "capabilities": ["stop", "steer"], "steering_mode": "native",
+                "capabilities": ["stop", "steer", "steer_media"], "steering_mode": "native",
                 **({"message_id": message_id} if message_id else {})},
         }, f"codex:{event['event_id']}:execution:{status}")
 
@@ -810,6 +812,23 @@ class Bridge:
             room = (self.config.get("team") or {}).get("teamRoomId")
             if room:
                 self.prompt_inputs.observe(since, payload, room)
+
+    def acknowledge_inbox_input(self, event):
+        receipts = getattr(self, "manager_receipts", None)
+        if event["sender"] == self.user_id or event.get("coordination_session"):
+            return
+        try:
+            if receipts is not None:
+                receipts.acknowledge_inbox(event["room_id"], event["event_id"], wake=self.manager_receipt_wake)
+        except sqlite3.Error as error:
+            trace_event("receipt.inbox_deferred", event_id=event["event_id"], error_type=type(error).__name__)
+
+    def ingest_local_messages(self, events, cursor, completed):
+        self.journal.ingest(events, cursor, completed)
+        # Manager already owns these inputs durably, independently of native dispatch.
+        for event in events:
+            if not event.get("control"):
+                self.acknowledge_inbox_input(event)
 
     def poll(self):
         while not self.stop.is_set():
@@ -886,7 +905,7 @@ class Bridge:
                             queued.append({**event, "control": True})
                         else:
                             queued.append(event)
-                    self.journal.ingest(queued, payload.get("next_batch", cursor), completed)
+                    self.ingest_local_messages(queued, payload.get("next_batch", cursor), completed)
                     self.scan_ready.set()
                 for received in queued:
                     trace_event("message.received", room_id=received["room_id"], event_id=received["event_id"], sender=received["sender"])
@@ -957,6 +976,22 @@ class Bridge:
                 options["command"] = command
             with Client(directory, env=env, **options) as client:
                 yield client
+
+    def steer_input(self, client, thread_id, turn_id, event, text, workspace):
+        kind = event.get("kind", "text")
+        options = {}
+        if kind in {"image", "file"}:
+            text, attachment = materialize_attachment(
+                event, self.matrix, workspace,
+                int(os.getenv("AGENTTEAMS_MATRIX_ATTACHMENT_MAX_BYTES", str(25 * 1024 * 1024))),
+            )
+            if kind == "image":
+                options["image"] = attachment
+        text = supplement_text(event["event_id"], text)
+        client.control("turn/steer", thread_id, turn_id, text, **options)
+        trace_event("message.steered", event_id=event["event_id"], room_id=event["room_id"],
+                    thread_id=thread_id, turn_id=turn_id, kind=kind)
+        return text
 
     def run_turn(self, event, record):
         trace_event("turn.begin", room_id=event["room_id"], event_id=event["event_id"])
@@ -1129,8 +1164,7 @@ class Bridge:
                     and not event.get("coordination_session") and find_spec("group_matrix")):
                 from group_matrix import GroupRun
                 group = GroupRun.start("codex", event["room_id"], event["sender"], run_id(event),
-                                       request=lambda *args: self.matrix.request(*args, timeout=5))
-            redirects = []
+                                       steer_media=True, request=lambda *args: self.matrix.request(*args, timeout=5))
             terminal = None
             self.journal.save()
             answers = []
@@ -1189,7 +1223,7 @@ class Bridge:
                         from group_matrix import GroupRun
                         next_task_advertisement = time.monotonic() + 2
                         group = GroupRun.start("codex", event["room_id"], event["sender"], run_id(event),
-                                               task=task_identity,
+                                               task=task_identity, steer_media=True,
                                                request=lambda *args: self.matrix.request(*args, timeout=5))
                     if group:
                         for control in group.poll():
@@ -1198,15 +1232,15 @@ class Bridge:
                                 continue
                             try:
                                 if control["action"] == "steer":
-                                    text = supplement_text(control["event_id"], control["body"])
                                     origin_revoked.set()
-                                    client.control("turn/steer", thread_id, turn["id"], text)
+                                    text = self.steer_input(client, thread_id, turn["id"],
+                                        {**control, "room_id": event["room_id"]}, control["body"], working_directory)
                                     show_continuation(control)
                                     group_inputs.append((control, text))
                                 else:
                                     client.control("turn/interrupt", thread_id, turn["id"])
                                     group_stop = control
-                            except CodexError:
+                            except (OSError, ValueError, RuntimeError):
                                 group.settle(control, "rejected", "native_control_rejected")
                         self.checkpoint_group_steers(thread_id, group, group_inputs)
                     while not controls.empty():
@@ -1220,25 +1254,22 @@ class Bridge:
                                 )
                             if source.get("control_execution"):
                                 self.managed.commit_for_turn(client, thread_id, source, active_turn_id=turn["id"])
-                            if verb in {"/cancel", "/redirect"}:
+                            if verb == "/cancel":
                                 client.control("turn/interrupt", thread_id, turn["id"])
                                 if direct and source.get("execution_control"):
                                     self.execution_status(event, "stopping")
-                                if verb == "/redirect":
-                                    redirects.append(source)
                             elif verb == "/steer":
                                 supplement = source.get("execution_control")
-                                text = argument
-                                if supplement:
-                                    text = supplement_text(source["event_id"], argument)
                                 origin_revoked.set()
-                                client.control("turn/steer", thread_id, turn["id"], text)
                                 if supplement:
+                                    text = self.steer_input(client, thread_id, turn["id"], source, argument, working_directory)
                                     show_continuation(source)
                                     if not source.get("control_execution"):
                                         direct_steers[source["event_id"]] = text
                                     self.journal.data["events"][source["event_id"]]["status"] = "completed"
                                     self.journal.save()
+                                else:
+                                    client.control("turn/steer", thread_id, turn["id"], argument)
                             else:
                                 request_id, _, answer = argument.partition(" ")
                                 request = pending_requests.get(request_id)
@@ -1313,9 +1344,9 @@ class Bridge:
                                             "status": "approved" if approval_result == "accept" else "rejected",
                                         })
                             if source.get("control_execution"):
-                                self.managed.confirm_control(source, "native control accepted", retire=verb != "/redirect")
-                        except (ValueError, CodexError) as error:
-                            if verb == "/redirect" or (verb == "/steer" and source.get("execution_control")):
+                                self.managed.confirm_control(source, "native control accepted", retire=True)
+                        except (OSError, ValueError, RuntimeError) as error:
+                            if verb == "/steer" and source.get("execution_control"):
                                 # Completion can win the race with steering.
                                 # Keep the accepted supplement as a normal
                                 # follow-up in the same native thread.
@@ -1458,16 +1489,6 @@ class Bridge:
                                     raise CodexError("Interrupted Task report could not be confirmed")
                                 record.pop("task_stop_pending", None)
                                 record["task_result_delivered"] = True
-                                self.journal.save()
-                            if redirects:
-                                combined = "继续原任务，保留已有工具结果，不要重复已完成的操作。\n" + event["body"]
-                                for source in redirects:
-                                    combined += "\n用户补充：" + source["body"]
-                                    self.journal.data["events"][source["event_id"]]["status"] = "completed"
-                                last = self.journal.data["events"][redirects[-1]["event_id"]]
-                                sources = [*event.get("session_source_event_ids", [event["event_id"]]), *[source["event_id"] for source in redirects]]
-                                last["event"] = {**last["event"], "control": False, "body": combined, "session_source_event_ids": list(dict.fromkeys(sources))}
-                                last["status"] = "queued"
                                 self.journal.save()
                             return "Codex execution was cancelled."
                         error = terminal.get("error") or {}
@@ -1865,7 +1886,8 @@ def main():
     if not bridge.managed:
         from agentteams_receipts import serve
         receipts = bridge.manager_receipts or Receipts(bridge.home.parent)
-        threading.Thread(target=serve, args=(receipts, "codex"), daemon=True).start()
+        threading.Thread(target=serve, args=(receipts, "codex"),
+                         kwargs={"wake": bridge.manager_receipt_wake}, daemon=True).start()
 
     class Health(BaseHTTPRequestHandler):
         def do_GET(self):
