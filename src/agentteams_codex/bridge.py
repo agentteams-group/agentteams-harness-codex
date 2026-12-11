@@ -1013,7 +1013,18 @@ class Bridge:
             instructions += "\n\n" + delivered
             record["delivery_context_ack"] = acknowledgements
         workspace = event.get("message_workspace", self.workspace)
-        working_directory = task_output or event.get("room_workdir") or workspace
+        task_directory = task_output or event.get("room_workdir")
+        working_directory = Path(task_directory or workspace)
+        if not working_directory.is_dir():
+            trace_event("turn.workspace_missing", room_id=event["room_id"],
+                        event_id=event["event_id"], path=str(working_directory))
+            room_directory = self.workspace / ".rooms" / hashlib.sha256(event["room_id"].encode()).hexdigest()
+            if task_directory or working_directory != room_directory:
+                raise CodexError(f"turn workspace is missing: {working_directory}")
+            try:
+                working_directory.mkdir(parents=True, exist_ok=True)
+            except OSError as error:
+                raise CodexError(f"cannot prepare room workspace {working_directory}: {error}") from error
         credential = os.getenv("AGENTTEAMS_WORKER_GATEWAY_KEY") or config.get(
             "desired", {}
         ).get("model", {}).get("gatewayKey", "")

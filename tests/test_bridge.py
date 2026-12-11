@@ -1,3 +1,4 @@
+import hashlib
 import io
 from importlib.util import find_spec
 import os
@@ -548,6 +549,57 @@ class StateTests(unittest.TestCase):
         self.assertFalse(bridge.direct_member(scheduled))
         bridge.handle_control(event)
         self.assertTrue(controls.empty())
+
+    def test_turn_recreates_a_missing_room_workspace(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            bridge = Bridge.__new__(Bridge)
+            bridge.workspace = bridge.home = bridge.plugin = Path(temporary)
+            bridge.runtime_path = Path(temporary) / "runtime.yaml"
+            bridge.runtime_path.write_text("member:\n  runtime: codex\n")
+            bridge.config_lock = threading.RLock()
+            bridge.config = {}
+            bridge.journal = Journal(Path(temporary) / "journal.json")
+            bridge.matrix = Mock()
+            event = {"event_id": "$room", "room_id": "!task", "sender": "@human:test",
+                     "body": "work", "kind": "text"}
+            bridge.journal.ingest([event], "cursor")
+            missing = bridge.workspace / ".rooms" / hashlib.sha256(event["room_id"].encode()).hexdigest()
+            turn_event = {**event, "message_workspace": missing}
+            with patch("agentteams_codex.bridge.prepare", return_value=("model", "instructions")), \
+                 patch("agentteams_codex.bridge.prepare_turn", return_value=(
+                     {"role": "worker", "sources": [], "sourceEvent": "$room"}, "", None)), \
+                 patch("agentteams_codex.bridge.NativeScope") as scope, \
+                 patch("agentteams_codex.bridge.completed_answer", return_value="receipt"), \
+                 patch("agentteams_codex.bridge.Client") as factory:
+                scope.return_value.presentation.return_value = ""
+                scope.return_value.reply.return_value = "receipt"
+                factory.return_value.__enter__.return_value.open_thread.return_value = {"id": "thread-1", "turns": []}
+                self.assertEqual(bridge.run_turn(turn_event, bridge.journal.data["events"]["$room"]), "receipt")
+            self.assertTrue(missing.is_dir())
+            self.assertEqual(factory.call_args.args[0], missing)
+
+    def test_turn_refuses_a_missing_task_workspace(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            bridge = Bridge.__new__(Bridge)
+            bridge.workspace = bridge.home = bridge.plugin = Path(temporary)
+            bridge.runtime_path = Path(temporary) / "runtime.yaml"
+            bridge.runtime_path.write_text("member:\n  runtime: codex\n")
+            bridge.config_lock = threading.RLock()
+            bridge.config = {}
+            bridge.journal = Journal(Path(temporary) / "journal.json")
+            bridge.matrix = Mock()
+            event = {"event_id": "$task", "room_id": "!task", "sender": "@human:test",
+                     "body": "work", "kind": "text"}
+            bridge.journal.ingest([event], "cursor")
+            missing = bridge.workspace / "tasks" / "exec" / ".rooms" / "workspace"
+            with patch("agentteams_codex.bridge.prepare", return_value=("model", "instructions")), \
+                 patch("agentteams_codex.bridge.prepare_turn", return_value=(
+                     {"role": "worker", "sources": [], "sourceEvent": "$task"}, "", str(missing))), \
+                 patch("agentteams_codex.bridge.Client") as factory:
+                with self.assertRaises(CodexError):
+                    bridge.run_turn(event, bridge.journal.data["events"]["$task"])
+                factory.assert_not_called()
+            self.assertFalse(missing.exists())
 
     def test_control_is_scoped_to_room_and_requesting_human(self):
         bridge = Bridge.__new__(Bridge)
