@@ -20,6 +20,43 @@ class ToolProgressTests(unittest.TestCase):
     def content(self, index=-1):
         return self.matrix.send_content.call_args_list[index].args[1]
 
+    def test_supplement_starts_a_segment_without_moving_the_running_tool(self):
+        first = {"type": "commandExecution", "id": "first", "command": "sleep 1"}
+        second = {"type": "commandExecution", "id": "second", "command": "pwd"}
+        self.progress.update("item/started", first, received_ns=10)
+        self.progress.continue_after("$supplement", received_ns=20)
+        self.assertEqual(self.matrix.send_content.call_count, 1)
+        self.progress.publish_feedback("$supplement", "我会把隐藏文件也列出来。")
+        self.progress.update("item/completed", {**first, "status": "completed", "exitCode": 0}, received_ns=30)
+        self.progress.update("item/started", second, received_ns=40)
+        ack = self.content(1)
+        self.assertEqual(ack["body"], "我会把隐藏文件也列出来。")
+        self.assertEqual(ack["m.relates_to"]["m.in_reply_to"]["event_id"], "$supplement")
+        self.assertIs(ack["org.agentteams.run"]["supplement_ack"], True)
+        self.assertNotIn("supplement_event_id", self.content(2)["m.new_content"]["org.agentteams.run"])
+        self.assertEqual(self.content(3)["org.agentteams.run"]["supplement_event_id"], "$supplement")
+        self.assertEqual(self.content(3)["org.agentteams.run"]["run_id"], "thread:turn")
+
+    def test_first_public_commentary_before_the_next_tool_updates_acknowledgement(self):
+        self.progress.continue_after("$supplement", received_ns=20)
+        self.progress.publish_feedback("$supplement", "I'll check the update.")
+        self.progress.update("item/completed", {"type": "agentMessage", "id": "progress",
+            "phase": "commentary", "text": "I will use the new value."}, received_ns=30)
+        edit = self.content()
+        self.assertEqual(edit["m.relates_to"], {"rel_type": "m.replace", "event_id": "$tool"})
+        self.assertEqual(edit["m.new_content"]["org.agentteams.run"]["blocks"],
+                         [{"type": "text", "text": "I will use the new value."}])
+
+    def test_generated_feedback_can_follow_the_next_tool_without_a_placeholder(self):
+        self.progress.continue_after("$supplement", received_ns=20)
+        self.progress.update("item/started", {"type": "commandExecution", "id": "next",
+            "command": "ls -la"}, received_ns=30)
+        self.assertEqual(self.matrix.send_content.call_count, 1)
+        self.progress.publish_feedback("$supplement", "我会把隐藏文件也列出来。")
+        self.assertEqual(self.content()["body"], "我会把隐藏文件也列出来。")
+        self.progress.publish_feedback("$supplement", "A duplicate.")
+        self.assertEqual(self.matrix.send_content.call_count, 2)
+
     def test_command_start_and_finish_edit_one_card_with_actual_details(self):
         item = {"type": "commandExecution", "id": "call-1", "command": "node --test", "cwd": "/workspace"}
         with patch("agentteams_codex.tool_progress.time.time", side_effect=[100, 102.5]):

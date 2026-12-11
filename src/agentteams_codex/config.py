@@ -100,6 +100,20 @@ def sync_assigned_skills(config: dict, home: Path, plugin: Path, builtin_ids=Non
     return warnings
 
 
+def responses_gateway(config):
+    model = config.get("desired", {}).get("model", {})
+    managed = managed_worker()
+    if not managed and os.getenv("CODEX_AUTH_MODE", "gateway") == "chatgpt":
+        return None
+    gateway = model["gatewayUrl"] if managed else (
+        os.getenv("CODEX_BASE_URL") or model.get("gatewayUrl") or os.getenv("AGENTTEAMS_AI_GATEWAY_URL")
+    )
+    if not gateway:
+        raise ValueError("Codex requires a Responses API gateway URL")
+    gateway = gateway.rstrip("/")
+    return gateway if gateway.endswith("/v1") else gateway + "/v1"
+
+
 def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_attributes=None, task_scope=None) -> tuple[str, str]:
     member = config["member"]
     role = _role(config)
@@ -204,19 +218,9 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
         f'approval_policy = {json.dumps(native_approval_policy(config))}',
         'sandbox_mode = "workspace-write"',
     ]
-    gateway = model_config["gatewayUrl"] if managed_worker() else (
-        os.getenv("CODEX_BASE_URL")
-        or model_config.get("gatewayUrl")
-        or os.getenv("AGENTTEAMS_AI_GATEWAY_URL")
-    )
     # Explicit local-account mode is useful on trusted developer machines.
     # Production uses the Controller-issued gateway credential by default.
-    if managed_worker() or os.getenv("CODEX_AUTH_MODE", "gateway") != "chatgpt":
-        if not gateway:
-            raise ValueError("Codex requires a Responses API gateway URL")
-        gateway = gateway.rstrip("/")
-        if not gateway.endswith("/v1"):
-            gateway += "/v1"
+    if gateway := responses_gateway(config):
         lines += [
             # Responses gateways need not implement Codex's native search tool.
             'web_search = "disabled"',
