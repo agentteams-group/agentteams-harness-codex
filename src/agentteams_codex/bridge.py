@@ -841,7 +841,7 @@ class Bridge:
                     for room, error in failures.items():
                         trace_event("matrix.history_pending", room_id=room, error_type=type(error).__name__)
                     # The local journal schedules native callbacks. Its cursor is never used to consume a managed batch.
-                    queued = self.managed.schedule(queued)
+                    self.managed.schedule(queued)
                     self.scan_ready.set()
                     if self.managed.scan_confirmed and not self.handoff_scanned:
                         from worker_handoff import recovery_scanned
@@ -1013,11 +1013,13 @@ class Bridge:
             instructions += "\n\n" + delivered
             record["delivery_context_ack"] = acknowledgements
         workspace = event.get("message_workspace", self.workspace)
-        working_directory = Path(task_output or event.get("room_workdir") or workspace)
+        task_directory = task_output or event.get("room_workdir")
+        working_directory = Path(task_directory or workspace)
         if not working_directory.is_dir():
             trace_event("turn.workspace_missing", room_id=event["room_id"],
                         event_id=event["event_id"], path=str(working_directory))
-            if working_directory.parent.name != ".rooms":
+            room_directory = self.workspace / ".rooms" / hashlib.sha256(event["room_id"].encode()).hexdigest()
+            if task_directory or working_directory != room_directory:
                 raise CodexError(f"turn workspace is missing: {working_directory}")
             try:
                 working_directory.mkdir(parents=True, exist_ok=True)

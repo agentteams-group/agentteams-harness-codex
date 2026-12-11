@@ -202,7 +202,6 @@ class ManagedMatrix:
 
     def schedule(self, events):
         journal = self.bridge.journal
-        announced = []
         with journal.lock:
             changed = False
             for event in events:
@@ -216,11 +215,9 @@ class ManagedMatrix:
                     # effect. Never use its local completion as shared authority.
                     record["legacy_status"] = old["status"]
                 journal.data["events"][key] = record
-                announced.append(event)
                 changed = True
             if changed:
                 journal.save()
-        return announced
 
     def commit_for_turn(self, client, thread_id, event, *, active_turn_id=None):
         matrix = self.matrix

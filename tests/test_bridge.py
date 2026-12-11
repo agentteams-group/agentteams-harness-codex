@@ -1,3 +1,4 @@
+import hashlib
 import io
 from importlib.util import find_spec
 import os
@@ -562,17 +563,18 @@ class StateTests(unittest.TestCase):
             event = {"event_id": "$room", "room_id": "!task", "sender": "@human:test",
                      "body": "work", "kind": "text"}
             bridge.journal.ingest([event], "cursor")
-            missing = Path(temporary) / ".rooms" / ("a" * 64)
+            missing = bridge.workspace / ".rooms" / hashlib.sha256(event["room_id"].encode()).hexdigest()
+            turn_event = {**event, "message_workspace": missing}
             with patch("agentteams_codex.bridge.prepare", return_value=("model", "instructions")), \
                  patch("agentteams_codex.bridge.prepare_turn", return_value=(
-                     {"role": "worker", "sources": [], "sourceEvent": "$room"}, "", str(missing))), \
+                     {"role": "worker", "sources": [], "sourceEvent": "$room"}, "", None)), \
                  patch("agentteams_codex.bridge.NativeScope") as scope, \
                  patch("agentteams_codex.bridge.completed_answer", return_value="receipt"), \
                  patch("agentteams_codex.bridge.Client") as factory:
                 scope.return_value.presentation.return_value = ""
                 scope.return_value.reply.return_value = "receipt"
                 factory.return_value.__enter__.return_value.open_thread.return_value = {"id": "thread-1", "turns": []}
-                self.assertEqual(bridge.run_turn(event, bridge.journal.data["events"]["$room"]), "receipt")
+                self.assertEqual(bridge.run_turn(turn_event, bridge.journal.data["events"]["$room"]), "receipt")
             self.assertTrue(missing.is_dir())
             self.assertEqual(factory.call_args.args[0], missing)
 
@@ -589,7 +591,7 @@ class StateTests(unittest.TestCase):
             event = {"event_id": "$task", "room_id": "!task", "sender": "@human:test",
                      "body": "work", "kind": "text"}
             bridge.journal.ingest([event], "cursor")
-            missing = Path(temporary) / "tasks" / "exec" / "workspace"
+            missing = bridge.workspace / "tasks" / "exec" / ".rooms" / "workspace"
             with patch("agentteams_codex.bridge.prepare", return_value=("model", "instructions")), \
                  patch("agentteams_codex.bridge.prepare_turn", return_value=(
                      {"role": "worker", "sources": [], "sourceEvent": "$task"}, "", str(missing))), \
