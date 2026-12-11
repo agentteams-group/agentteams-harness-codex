@@ -1,6 +1,7 @@
 """Small synchronous client for the pinned Codex App Server JSON-RPC API."""
 
 from collections import deque
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -18,24 +19,41 @@ except ImportError:
 
 
 class CodexError(RuntimeError):
-    pass
+    def __init__(self, message, *, http_status=None):
+        super().__init__(message)
+        self.http_status = http_status
 
 
 class Client:
-    def __init__(self, workspace: Path, *, command=None, env=None, timeout=60, trace_context=None, config_args=()):
+    def __init__(self, workspace: Path, *, command=None, env=None, timeout=60, trace_context=None, config_args=(), workspace_prompt=None):
         self.approval_policy = (os.environ if env is None else env).get('CODEX_APPROVAL_POLICY', 'never')
         self.trace_context = {key: value for key, value in (trace_context or {}).items()
                               if key in {"traceparent", "tracestate"} and isinstance(value, str)}
-        self.proc = subprocess.Popen(
-            [*(command or (["codex-app-server"] if shutil.which("codex-app-server") else ["codex", "app-server"])), *config_args],
-            cwd=workspace,
-            env=env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
-        )
+        if workspace_prompt is not None and not hasattr(os, "memfd_create"):
+            raise CodexError("Agent workspace prompts require the Linux AgentTeams App Server")
+        if workspace_prompt is not None:
+            config_args = (*config_args, "-c", "otel.log_user_prompt=false")
+        prompt_source = nullcontext() if workspace_prompt is None else os.fdopen(os.memfd_create("agentteams-prompt"), "w+b")
+        with prompt_source as prompt:
+            fds = ()
+            if prompt is not None:
+                prompt.write(workspace_prompt.encode("utf-8"))
+                prompt.flush()
+                prompt.seek(0)
+                fd = prompt.fileno()
+                fds = (fd,)
+                env = {**(os.environ if env is None else env), "AGENTTEAMS_CODEX_WORKSPACE_PROMPT": f"/proc/self/fd/{fd}"}
+            self.proc = subprocess.Popen(
+                [*(command or (["codex-app-server"] if shutil.which("codex-app-server") else ["codex", "app-server"])), *config_args],
+                cwd=workspace,
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+                pass_fds=fds,
+            )
         self.messages = queue.Queue()
         self.pending = deque()
         self.sequence = 0
@@ -45,7 +63,7 @@ class Client:
         self.stderr_reader = threading.Thread(target=self._read_stderr, daemon=True)
         self.stderr_reader.start()
         try:
-            self.request(
+            initialized = self.request(
                 "initialize",
                 {
                     "clientInfo": {
@@ -55,6 +73,8 @@ class Client:
                     }
                 },
             )
+            if workspace_prompt is not None and not initialized.get("userAgent", "").endswith(" AgentTeamsWorkspacePrompt/1"):
+                raise CodexError("App Server does not support Agent workspace prompts")
             self.send({"method": "initialized", "params": {}})
         except Exception:
             self.close()
@@ -67,7 +87,11 @@ class Client:
     def _read(self):
         try:
             for line in self.proc.stdout:
-                self.messages.put(json.loads(line))
+                received_ns = time.monotonic_ns()
+                message = json.loads(line)
+                if message.get("method") in {"item/started", "item/completed"}:
+                    message["_agentteams_received_ns"] = received_ns
+                self.messages.put(message)
         except (ValueError, OSError) as error:
             self.messages.put(CodexError(f"invalid App Server stream: {error}"))
         finally:
@@ -141,12 +165,13 @@ class Client:
             "turn"
         ]
 
-    def control(self, method, thread_id, turn_id, text=""):
+    def control(self, method, thread_id, turn_id, text="", *, image=None):
         params = {"threadId": thread_id}
         if method == "turn/steer":
-            params.update(
-                expectedTurnId=turn_id, input=[{"type": "text", "text": text}]
-            )
+            inputs = [{"type": "text", "text": text}]
+            if image is not None:
+                inputs.append({"type": "localImage", "path": str(image)})
+            params.update(expectedTurnId=turn_id, input=inputs)
         else:
             params["turnId"] = turn_id
         return self.request(method, params)
@@ -184,7 +209,24 @@ class Client:
         self.close()
 
 
-def completed_answer(thread, event_id, *, terminal_only=False):
+def collect_answer(answers, item, *, allow_empty=False):
+    kind = item.get("type")
+    if kind == "agentMessage" and item.get("phase") != "commentary":
+        answers.append(item.get("text", ""))
+    elif allow_empty and kind in {"commandExecution", "mcpToolCall", "fileChange"}:
+        # A reply-optional turn does not publish unlabelled narration that
+        # preceded a tool call. A later final answer can still be public.
+        answers.clear()
+
+
+def final_answer(answers, *, allow_empty=False):
+    if answers and answers[-1].strip() == "NO_REPLY":
+        return "NO_REPLY"
+    answer = "\n".join(filter(None, answers))
+    return answer if allow_empty or answer.strip() else "Codex completed the task."
+
+
+def completed_answer(thread, event_id, *, terminal_only=False, allow_empty=False):
     """Recover only terminal turns belonging to this Matrix event."""
     marker = f"[AgentTeams event {event_id}]"
     for turn in reversed(thread.get("turns", [])):
@@ -196,13 +238,10 @@ def completed_answer(thread, event_id, *, terminal_only=False):
             continue
         status = turn.get("status")
         if status == "completed":
-            answer = "\n".join(
-                item.get("text", "")
-                for item in turn.get("items", [])
-                if item.get("type") == "agentMessage"
-                and item.get("phase") != "commentary"
-            )
-            return answer or "Codex completed the task."
+            answers = []
+            for item in turn.get("items", []):
+                collect_answer(answers, item, allow_empty=allow_empty)
+            return final_answer(answers, allow_empty=allow_empty)
         if terminal_only:
             return None
         return f"Codex turn {turn.get('id', '')} was {status}; execution was not replayed. Send a new message to continue."

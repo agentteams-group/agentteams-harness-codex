@@ -26,6 +26,27 @@ for line in sys.stdin:
 
 
 class ClientTests(unittest.TestCase):
+    def test_recovery_preserves_empty_final_for_an_optional_reply(self):
+        thread = {"turns": [{"status": "completed", "items": [
+            {"type": "userMessage", "content": [{"type": "text", "text": "[AgentTeams event $auto]"}]},
+            {"type": "agentMessage", "phase": "commentary", "text": "No follow-up is needed."},
+        ]}]}
+        self.assertEqual(completed_answer(thread, "$auto", allow_empty=True), "")
+        self.assertEqual(completed_answer(thread, "$auto"), "Codex completed the task.")
+
+    def test_recovery_excludes_tool_narration_from_the_optional_final(self):
+        items = [
+            {"type": "userMessage", "text": "[AgentTeams event $auto]"},
+            {"type": "agentMessage", "text": "I'll relay this."},
+            {"type": "mcpToolCall", "status": "completed"},
+        ]
+        thread = {"turns": [{"status": "completed", "items": items}]}
+        self.assertEqual(completed_answer(thread, "$auto", allow_empty=True), "")
+        items.append({"type": "agentMessage", "text": "Please choose B."})
+        self.assertEqual(completed_answer(thread, "$auto", allow_empty=True), "Please choose B.")
+        items[-1]["text"] = "NO_REPLY"
+        self.assertEqual(completed_answer(thread, "$auto"), "NO_REPLY")
+
     def test_close_stops_children_after_clean_server_exit(self):
         with tempfile.TemporaryDirectory() as temp:
             marker = Path(temp) / "orphan-ran"

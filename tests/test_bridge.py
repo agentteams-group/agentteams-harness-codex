@@ -30,6 +30,38 @@ from agentteams_codex.client import CodexError
 
 
 class StateTests(unittest.TestCase):
+    def test_runtime_watch_retries_after_an_error_without_replacing_the_live_config(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bridge = Bridge.__new__(Bridge)
+            bridge.name = "worker"
+            bridge.home = Path(directory)
+            bridge.runtime_path = bridge.home / "runtime.yaml"
+            bridge.config_lock = threading.RLock()
+            bridge.stop = Mock()
+            bridge.stop.is_set.side_effect = [False, False, True]
+            old = {"metadata": {"generation": 1}}
+            new = {"metadata": {"generation": 2}}
+            bridge.config = old
+            bridge.refresh_context = Mock()
+
+            def refresh(*args):
+                self.assertIs(bridge.config, old)
+                if refresh.attempts == 0:
+                    refresh.attempts += 1
+                    raise OSError("temporary storage failure")
+                return new
+
+            refresh.attempts = 0
+            with patch.dict(os.environ, {"AGENTTEAMS_STORAGE_PREFIX": "fixture/worker"}), \
+                    patch("agentteams_codex.bridge.refresh_worker_snapshot", side_effect=refresh), \
+                    patch("agentteams_codex.bridge.trace_event") as trace:
+                bridge.watch_runtime_config()
+
+            self.assertIs(bridge.config, new)
+            bridge.refresh_context.assert_called_once_with()
+            trace.assert_any_call("runtime.config_refresh_failed", error_type="OSError")
+            self.assertEqual([call.args for call in bridge.stop.wait.call_args_list], [(5,), (5,)])
+
     def test_worker_starts_every_ready_room_while_preserving_room_order(self):
         with tempfile.TemporaryDirectory() as directory:
             bridge = Bridge.__new__(Bridge)
@@ -94,6 +126,36 @@ class StateTests(unittest.TestCase):
             bridge.process_room.assert_called_once_with(key, records[key])
             self.assertEqual(records["$assigned"]["status"], "queued")
             self.assertEqual(records["$later"]["status"], "queued")
+
+    def test_rate_limited_turn_defers_its_room_and_keeps_the_same_input(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bridge = Bridge.__new__(Bridge)
+            bridge.stop = threading.Event()
+            bridge.journal = Journal(Path(directory) / "journal.json")
+            bridge.managed = Mock(available={"$first", "$later", "$other"})
+            bridge.journal.ingest([
+                {"event_id": "$first", "room_id": "!task"},
+                {"event_id": "$later", "room_id": "!task"},
+                {"event_id": "$other", "room_id": "!other"},
+            ], "cursor")
+            records = bridge.journal.data["events"]
+            bridge.process = Mock(side_effect=CodexError("rate limited", http_status=429))
+
+            with patch("agentteams_codex.bridge.time.time", return_value=100):
+                bridge.process_room("$first", records["$first"])
+                saved = Journal(bridge.journal.path).data["events"]["$first"]
+                self.assertEqual(saved["status"], "queued")
+                self.assertEqual(saved["model_retry_at"], 130)
+                bridge.process_room = Mock()
+                running = {}
+                bridge.schedule_rooms(running)
+                running["!other"].join(timeout=3)
+                bridge.process_room.assert_called_once_with("$other", records["$other"])
+
+            with patch("agentteams_codex.bridge.time.time", return_value=130):
+                bridge.schedule_rooms(running)
+                running["!task"].join(timeout=3)
+                bridge.process_room.assert_called_with("$first", records["$first"])
 
     def test_manager_skips_completed_source_from_another_runtime_before_native_dispatch(self):
         from agentteams_receipts import Receipts
@@ -171,6 +233,7 @@ class StateTests(unittest.TestCase):
             bridge.reply = Mock()
             bridge.matrix = Mock()
             bridge.direct_member = Mock(return_value=False)
+            bridge.persist_codex = Mock()
             event = {"event_id": "$original", "room_id": "!dm", "sender": "@human:test", "body": "original", "kind": "text"}
             supplement = {**event, "event_id": "$supplement", "body": "additional input", "control": True,
                           "execution_control": {"action": "steer"}}
@@ -191,6 +254,18 @@ class StateTests(unittest.TestCase):
             self.assertFalse(pending["event"]["control"])
             self.assertEqual(pending["event"]["body"], "additional input")
 
+    def test_image_steering_uses_native_input_without_interrupting(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge.matrix = Mock()
+        client = Mock()
+        workspace = Path("/agent/workspace")
+        image = workspace / "diagram.png"
+        source = {"event_id": "$image", "room_id": "!dm", "kind": "image"}
+        with patch("agentteams_codex.bridge.materialize_attachment", return_value=("inspect diagram.png", image)):
+            text = bridge.steer_input(client, "thread", "turn", source, "diagram.png", workspace)
+        self.assertIn("$image", text)
+        client.control.assert_called_once_with("turn/steer", "thread", "turn", text, image=image)
+
     def test_dashboard_supplements_steer_the_same_turn_in_order(self):
         with tempfile.TemporaryDirectory() as temporary:
             bridge = Bridge.__new__(Bridge)
@@ -208,25 +283,40 @@ class StateTests(unittest.TestCase):
             bridge.room_turns = {"!dm": {"event": event, "thread_id": "thread-1", "turn_id": "turn-1", "controls": queue.Queue(), "pending_requests": {}}}
             for index in range(2):
                 self.assertTrue(bridge.handle_control({**event, "event_id": f"$supplement-{index}",
-                    "body": f"additional {index}", "execution_control": {
+                    "body": "additional input", "execution_control": {
                         "action": "steer", "agent_id": bridge.user_id, "run_id": "$original"}}))
-            with patch("agentteams_codex.bridge.prepare", return_value=("model", "instructions")), patch("agentteams_codex.bridge.prepare_turn", return_value=({'role': 'worker', 'sources': [], 'sourceEvent': '$request'}, '', None)), patch("agentteams_codex.bridge.Client") as factory:
+            bridge.persist_codex = Mock()
+            with patch("agentteams_codex.bridge.prepare", return_value=("model", "instructions")), patch("agentteams_codex.bridge.prepare_turn", return_value=({'role': 'worker', 'sources': [], 'sourceEvent': '$request'}, '', None)), patch("agentteams_codex.bridge.Client") as factory, patch("agentteams_codex.bridge.saved_message", side_effect=lambda _home, _thread, _role, text: "native-row" if "$supplement-0" in text else None):
                 client = factory.return_value.__enter__.return_value
                 client.open_thread.return_value = {"id": "thread-1", "turns": []}
                 client.start.return_value = {"id": "turn-1"}
                 client.next_event.return_value = {"method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "completed"}}}
                 bridge.run_turn(event, bridge.journal.data["events"]["$original"])
-            self.assertEqual([call.args for call in client.control.call_args_list], [
-                ("turn/steer", "thread-1", "turn-1", "additional 0"),
-                ("turn/steer", "thread-1", "turn-1", "additional 1")])
+            calls = [call.args for call in client.control.call_args_list]
+            self.assertEqual([call[:3] for call in calls], [("turn/steer", "thread-1", "turn-1")] * 2)
+            for index, (_, _, _, text) in enumerate(calls):
+                self.assertTrue(text.startswith(f"[Matrix $supplement-{index}]\n"))
+                self.assertIn("Keep earlier requirements unless the user explicitly changes or withdraws them.", text)
+                self.assertIn("one final response", text)
+                self.assertTrue(text.endswith("\nadditional input"))
             client.start.assert_called_once()
             self.assertEqual([call.args[1] for call in bridge.execution_status.call_args_list], ["running"])
             restored = Journal(bridge.journal.path)
             for index in range(2):
                 self.assertEqual(restored.data["events"][f"$supplement-{index}"]["status"], "completed")
+            self.assertTrue(restored.data["events"]["$supplement-0"]["input_checkpointed"])
+            self.assertNotIn("input_checkpointed", restored.data["events"]["$supplement-1"])
+            bridge.persist_codex.assert_called_with(include_workspace=False)
 
     @unittest.skipUnless(find_spec("group_matrix"), "shared group control protocol unavailable")
     def test_group_steer_and_stop_use_the_same_native_turn(self):
+        self.exercise_advertised_controls()
+
+    @unittest.skipUnless(find_spec("group_matrix"), "shared group control protocol unavailable")
+    def test_task_room_stop_reports_blocked_after_the_native_turn_is_interrupted(self):
+        self.exercise_advertised_controls(task={"task_id": "exec-1", "team_id": "team", "generation": 2})
+
+    def exercise_advertised_controls(self, task=None):
         from group_matrix import GroupRun
 
         with tempfile.TemporaryDirectory() as temporary:
@@ -241,16 +331,23 @@ class StateTests(unittest.TestCase):
             bridge.direct_member = Mock(return_value=False)
             event = {"event_id": "$original", "room_id": "!team:test", "sender": "@human:test", "body": "original",
                      "kind": "text", "message_execution": {"event_key": "source", "generation": 1}, "thread_id": None}
+            if task:
+                event.pop("message_execution")
+                event.update(recovery=task, coordination_session="recovery:team/exec-1", room_id="!task:test")
+            report = Mock(return_value=True)
+            bridge.report_interrupted_task = report
             steer = {"action": "steer", "event_id": "$steer", "body": "updated input"}
             stop = {"action": "stop", "event_id": "$stop"}
             group = Mock()
             group.poll.return_value = [steer, stop]
             with (
-                patch.object(GroupRun, "start", return_value=group),
+                patch.object(GroupRun, "start", return_value=group) as advertise,
                 patch("agentteams_codex.bridge.prepare", return_value=("model", "instructions")),
                 patch("agentteams_codex.bridge.prepare_turn", return_value=({"sourceEvent": "$original", "role": "worker"}, "", None)),
                 patch("agentteams_codex.bridge.require_hooks"),
                 patch("agentteams_codex.bridge.saved_message", return_value=True),
+                patch("agentteams_codex.bridge.NativeScope.require_admitted",
+                      side_effect=RuntimeError("unverified interrupted tool") if task else None) as admission,
                 patch("agentteams_codex.bridge.Client") as factory,
             ):
                 client = factory.return_value.__enter__.return_value
@@ -258,14 +355,25 @@ class StateTests(unittest.TestCase):
                 client.start.return_value = {"id": "turn-1"}
                 client.next_event.return_value = {"method": "turn/completed", "params": {
                     "turn": {"id": "turn-1", "status": "interrupted"}}}
-                bridge.run_turn(event, {"status": "queued"})
-            self.assertEqual([call.args for call in client.control.call_args_list], [
-                ("turn/steer", "thread-1", "turn-1", "[Matrix $steer]\nupdated input"),
-                ("turn/interrupt", "thread-1", "turn-1"),
-            ])
+                record = {"status": "queued"}
+                bridge.run_turn(event, record)
+            calls = [call.args for call in client.control.call_args_list]
+            self.assertEqual(calls[0][:3], ("turn/steer", "thread-1", "turn-1"))
+            self.assertTrue(calls[0][3].startswith("[Matrix $steer]\n"))
+            self.assertIn("Address the original request and all applicable supplements in one final response.", calls[0][3])
+            self.assertTrue(calls[0][3].endswith("\n\nupdated input"))
+            self.assertEqual(calls[1:], [("turn/interrupt", "thread-1", "turn-1")])
             client.start.assert_called_once()
             self.assertEqual([call.args[:2] for call in group.settle.call_args_list], [(steer, "accepted"), (stop, "stopped")])
             group.close.assert_called_once_with("stopped")
+            if task:
+                admission.assert_not_called()
+                self.assertEqual(advertise.call_args.kwargs["task"], task)
+                report.assert_called_once_with(task)
+                self.assertTrue(record["task_result_delivered"])
+            else:
+                admission.assert_called_once()
+                report.assert_not_called()
 
     def test_only_valid_cross_session_self_trigger_bypasses_self_filter(self):
         event = {
@@ -366,7 +474,7 @@ class StateTests(unittest.TestCase):
             bridge.agent_ids = set()
             bridge.user_id = "@worker:matrix"
             bridge.run_turn = Mock(return_value="completed result")
-            bridge.persist_codex = Mock()
+            bridge.persist_codex = Mock(side_effect=[OSError("temporary checkpoint failure"), None])
             event = {
                 "event_id": "$one",
                 "room_id": "!room:matrix",
@@ -378,6 +486,10 @@ class StateTests(unittest.TestCase):
             record = bridge.journal.data["events"]["$one"]
             with self.assertRaises(OSError):
                 bridge.process("$one", record)
+            bridge.journal = Journal(bridge.journal.path)
+            record = bridge.journal.data["events"]["$one"]
+            with self.assertRaises(OSError):
+                bridge.process("$one", record)
             bridge.process("$one", record)
             bridge.run_turn.assert_called_once()
             self.assertEqual(record["status"], "completed")
@@ -385,6 +497,32 @@ class StateTests(unittest.TestCase):
                 bridge.matrix.send_content.call_args_list[0],
                 bridge.matrix.send_content.call_args_list[1],
             )
+
+    def test_private_message_stops_after_interrupted_attempts_and_allows_the_next(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
+            bridge = Bridge.__new__(Bridge)
+            bridge.name = "manager"
+            bridge.workspace = Path(temporary)
+            bridge.journal = Journal(bridge.workspace / "journal.json")
+            bridge.matrix = Mock()
+            bridge.matrix.send_content.side_effect = ["$failure", "$next-reply"]
+            bridge.agent_ids = set()
+            bridge.user_id = "@manager:matrix"
+            bridge.run_turn = Mock(side_effect=[KeyboardInterrupt] * 4 + ["next reply"])
+            bridge.persist_codex = Mock()
+            event = {"event_id": "$dm", "room_id": "!private:matrix", "sender": "@human:matrix", "body": "hello"}
+            next_event = {**event, "event_id": "$next"}
+            bridge.journal.ingest([event, next_event], "cursor")
+            for _ in range(4):
+                with self.assertRaises(KeyboardInterrupt):
+                    bridge.process("$dm", bridge.journal.data["events"]["$dm"])
+                bridge.journal = Journal(bridge.journal.path)
+
+            bridge.process("$dm", bridge.journal.data["events"]["$dm"])
+            self.assertEqual(bridge.run_turn.call_count, 4)
+            self.assertIn("已停止重试", bridge.matrix.send_content.call_args.args[1]["body"])
+            bridge.process("$next", bridge.journal.data["events"]["$next"])
+            self.assertEqual(bridge.matrix.send_content.call_args.args[1]["body"], "next reply")
 
     def test_verified_private_peer_can_steer_a_self_originated_turn(self):
         bridge = Bridge.__new__(Bridge)

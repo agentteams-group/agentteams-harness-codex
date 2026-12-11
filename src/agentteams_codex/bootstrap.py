@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+import yaml
+
 
 def listing(prefix):
     found = subprocess.run(["mc", "ls", "--json", prefix + "/"], check=True, capture_output=True, text=True)
@@ -30,7 +32,11 @@ def restore(home, prefix):
         for name in ("codex-bridge-state.json", "codex-state.tar.gz"):
             if name in runtime_keys:
                 pull("runtime/" + name)
-        for name in ("IDENTITY.md", "SOUL.md", "AGENTS.md", "openclaw.json"):
+        runtime = yaml.safe_load((home / "runtime/runtime.yaml").read_text()) or {}
+        files = ["openclaw.json"]
+        if runtime.get("desired", {}).get("promptSource") != "workspace-v1":
+            files.extend(["IDENTITY.md", "SOUL.md", "AGENTS.md"])
+        for name in files:
             if name in root_keys:
                 pull(name)
     journal = home / "runtime/codex-bridge-state.json"

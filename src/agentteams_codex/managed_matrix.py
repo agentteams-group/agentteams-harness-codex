@@ -6,19 +6,23 @@ from pathlib import Path
 import shutil
 import tempfile
 import time
+from urllib.error import HTTPError
 
 from agentteams_receipts import Receipts
+from leader_room_input import leader_room_input
 from matrix_channel import matrix_transaction_id
 from matrix_bridge import (changed_outbox_files, reply_mention_user_ids, snapshot_outbox,
                            source_agent_reply_user_id, workspace_output_path)
-from task_coordination import requires_room_history
-from task_recovery import Recovery, RecoveryConflict
+from task_coordination import NotificationUnavailable, requires_room_history
+from task_recovery import Recovery, RecoveryConflict, RecoveryUnavailable
 from worker_matrix_delivery import confirm_bound
+from worker_matrix_history import history_blocking
 from worker_matrix_raw import RawWorkerSync, publish_raw_saved, raw_room_history, require_unencrypted_room
-from .tool_progress import run_id
+from .tool_progress import continuation_reply, run_id
 from worker_sessions import WorkerSessions
-from worker_matrix_state import WorkerMatrix, matrix_event_key
+from worker_matrix_state import WorkerMatrix, dispatch_input, matrix_event_key
 
+from .admission import NativeAdmissionBlocked
 from .native_input import commit_source, rollout_digest, rollout_path
 from .task_protocol import InactiveTaskPhase
 
@@ -32,24 +36,32 @@ class ManagedMatrix:
         self.joined = set()
         self.available = set()
         self.scan_confirmed = False
+        self.degraded_history_rooms = set()
         self.raw = RawWorkerSync(self.matrix, bridge.matrix, bridge.user_id, self.classify, self.observe,
-                                 event_types=("m.room.message", "org.agentteams.coordination"))
+                                 event_types=("m.room.message", "org.agentteams.coordination"),
+                                 observe_live=getattr(bridge, "observe_prompt_inputs", None))
+
+    def refresh_membership(self):
+        bridge = self.bridge
+        joined = set(bridge.matrix.request("GET", "/_matrix/client/v3/joined_rooms")["joined_rooms"])
+        for room in joined:
+            bridge.rooms.setdefault(room, "team")
+        self.joined = joined
+        return joined
 
     def observe(self, payload):
         bridge = self.bridge
         dm = bridge.config.get("matrix", {}).get("transport", {}).get("dm") or {}
         direct_senders = set(dm.get("allowFrom") or []) if dm.get("policy") != "disabled" else set()
         bridge.join_invites(payload, bridge.agent_ids | direct_senders | {bridge.config.get("team", {}).get("admin", {}).get("matrixUserId", "")})
-        self.joined = set(bridge.matrix.request("GET", "/_matrix/client/v3/joined_rooms")["joined_rooms"])
-        for room in self.joined:
-            bridge.rooms.setdefault(room, "team")
+        joined = self.refresh_membership()
         for room, data in payload.get("rooms", {}).get("join", {}).items():
-            if room not in self.joined:
+            if room not in joined:
                 continue
             for event in data.get("timeline", {}).get("events", []):
                 if event.get("type") == "m.room.message" and event.get("sender") != bridge.user_id:
                     self.receipts.enqueue(room, event.get("event_id", ""), "received")
-        return self.joined
+        return joined
 
     def event(self, room, raw):
         if room not in self.joined:
@@ -76,7 +88,18 @@ class ManagedMatrix:
             allowed = set(allow)
         payload = {"rooms": {"join": {room: {"timeline": {"events": [raw]}}}}}
         events = self.decode(payload, bridge.rooms, bridge.user_id, bridge.agent_ids, allowed)
-        return events[0] if events else None
+        if events:
+            return events[0]
+        if (personal or bridge.config.get("member", {}).get("role") != "team_leader"
+                or (allowed is not None and raw.get("sender") not in allowed)):
+            return None
+        intake = leader_room_input(room, raw, bridge.user_id, bridge.agent_ids, bridge.matrix.request)
+        if not intake:
+            return None
+        # Reuse the text decoder after the Controller authorized the alternative
+        # group ingress. The retained Matrix event and room type stay unchanged.
+        events = self.decode(payload, {room: "personal"}, bridge.user_id, bridge.agent_ids, allowed)
+        return {**events[0], "leader_intake": intake} if events else None
 
     def classify(self, room, raw):
         event = self.event(room, raw)
@@ -84,6 +107,8 @@ class ManagedMatrix:
             session = event.get("coordination_session", "")
             if session.startswith("coordination-task:"):
                 return "task_notification", session.split(":", 2)[1]
+            if event.get("leader_intake"):
+                return "message", None, True
             return "message", None
         return None
 
@@ -128,36 +153,52 @@ class ManagedMatrix:
         # through that same transport, including after credential rotation.
         self.receipts.flush(self.raw.client.request)
         events = []
-        for key in snapshot["state"]["pending"]:
-            item = self.matrix.input(key)
-            if not item:
-                raise RecoveryConflict("Missing retained Matrix input")
-            room = item["room_id"]
-            if (room not in self.joined or (snapshot["state"]["rooms"].get(room, {}).get("gaps")
-                    and requires_room_history(item, self.bridge.user_id))):
-                continue
-            self.raw.require_room(room)
-            raw = {**item["input"], "room_id": room, "event_id": item["event_id"]}
-            event = self.event(room, raw)
-            if not event:
-                continue
-            if item["intent"] == "task_notification" and item.get("native_commit"):
-                continue
-            if item["intent"] == "message":
-                execution = item.get("execution") or {}
-                cp = execution.get("checkpoint") or {}
-                if (execution.get("state") == "cancelled" or cp.get("delivery") == "delivered"
-                        or (cp.get("operation") or {}).get("state") in {"unknown", "started"}):
-                    continue
-            if item["intent"] in {"message", "task_notification"}:
-                event = {**event, "shared_key": key}
-                if item["intent"] == "message" and self.control(event):
-                    continue
-                events.append(event)
+        state = snapshot["state"]
+        failures = dict(failures)
+        self.degraded_history_rooms = {room for room, coverage in state["rooms"].items()
+                                       if coverage.get("gaps") and not history_blocking(snapshot, room)}
+        for key in state["pending"]:
+            item = None
+            try:
+                item = self.matrix.input(key)
+                if not item:
+                    raise RecoveryConflict("Missing retained Matrix input")
+                event = self.pending_event(snapshot, key, item)
+                if event:
+                    events.append(event)
+            except (RecoveryConflict, RecoveryUnavailable, NotificationUnavailable, HTTPError) as error:
+                # Keep the item durable and pending. A room policy/authority
+                # failure must not discard healthy events already in this batch.
+                failures.setdefault(item.get("room_id", key) if item else key, error)
         self.available = {event["event_id"] for event in events}
-        if not failures and not any(room.get("gaps") for room in snapshot["state"]["rooms"].values()):
+        if not failures and not any(history_blocking(snapshot, room) for room in state["rooms"]):
             self.scan_confirmed = True
         return events, failures
+
+    def pending_event(self, snapshot, key, item):
+        room = item["room_id"]
+        if room not in self.joined or (history_blocking(snapshot, room, item)
+                                       and requires_room_history(item, self.bridge.user_id)):
+            return None
+        self.raw.require_room(room)
+        raw = {**dispatch_input(item)["input"], "room_id": room, "event_id": item["event_id"]}
+        event = self.event(room, raw)
+        if not event or (item["intent"] == "task_notification" and item.get("native_commit")):
+            return None
+        if item["intent"] not in {"message", "task_notification"}:
+            return None
+        event = {**event, "shared_key": key}
+        if item["intent"] == "message":
+            execution = item.get("execution") or {}
+            cp = execution.get("checkpoint") or {}
+            if (execution.get("state") == "cancelled" or cp.get("delivery") == "delivered"
+                    or (cp.get("operation") or {}).get("state") in {"unknown", "started"}):
+                return None
+            # The current request's exact saved result is authoritative.
+            # Retrying its delivery never replays a slash command or tool.
+            if cp.get("delivery") != "pending" and self.control(event):
+                return None
+        return event
 
     def schedule(self, events):
         journal = self.bridge.journal
@@ -184,7 +225,9 @@ class ManagedMatrix:
     def commit_for_turn(self, client, thread_id, event, *, active_turn_id=None):
         matrix = self.matrix
         room = event["room_id"]
-        if room not in self.joined:
+        # Controller recovery can discover newly assigned work while Matrix
+        # sync is still processing earlier rooms.
+        if room not in self.joined and room not in self.refresh_membership():
             raise RecoveryConflict("Worker left the Matrix room")
         work = event.get("recovery")
         if work:
@@ -309,7 +352,8 @@ class ManagedMatrix:
                     task_ref, current["room_workdir"] = session
                     if ref is None and not claim["execution"].get("checkpoint"):
                         current["thread_id"] = task_ref
-            if current["thread_id"] is None and requires_room_history(claim["input"], self.bridge.user_id):
+            if (current["thread_id"] is None and current["room_id"] not in getattr(self, "degraded_history_rooms", ())
+                    and requires_room_history(claim["input"], self.bridge.user_id)):
                 history = raw_room_history(self.bridge.matrix, matrix, self.bridge.user_id, event["room_id"],
                                            event["event_id"], self.event)
                 if history:
@@ -330,6 +374,11 @@ class ManagedMatrix:
                 self.bridge.journal.save()
             try:
                 answer = self.bridge.run_turn(current, record)
+            except NativeAdmissionBlocked:
+                record.pop("task_presentation", None)
+                record["native_admission_failed"] = True
+                self.bridge.journal.save()
+                claim = matrix.message_save_reply(identity, "处理失败：此前的任务操作尚需核验，本轮已停止。后续消息可以继续处理。")
             except InactiveTaskPhase:
                 # The Controller's phase receipt is terminal. Retire this
                 # admitted input instead of retrying it ahead of new work.
@@ -337,21 +386,25 @@ class ManagedMatrix:
                 record["status"] = "superseded"
                 self.bridge.journal.save()
                 return
-            self.bridge.persist_codex()
-            if record.get("stopped"):
-                matrix.message_cancel(identity)
-                record["status"] = "completed"
-                self.bridge.journal.save()
-                if record.get("direct"):
-                    self.bridge.execution_status(event, "stopped")
-                return
-            if (event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {}).get("kind") == "assistant_digest":
-                matrix.message_cancel(identity)
-                record["status"] = "completed"
-                self.bridge.journal.save()
-                return
-            outputs = changed_outbox_files(workspace, record["outbox_before"])
-            claim = self.save_outputs(identity, event, answer, outputs, workspace=workspace)
+            else:
+                self.bridge.persist_codex()
+                if record.get("stopped"):
+                    matrix.message_cancel(identity)
+                    record["status"] = "completed"
+                    self.bridge.journal.save()
+                    if record.get("direct"):
+                        self.bridge.execution_status(event, "stopped")
+                    return
+                if (event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {}).get("kind") == "assistant_digest":
+                    matrix.message_cancel(identity)
+                    record["status"] = "completed"
+                    self.bridge.journal.save()
+                    return
+                if answer.strip() in {"", "NO_REPLY"}:
+                    claim = matrix.message_save_reply(identity, "NO_REPLY")
+                else:
+                    outputs = changed_outbox_files(workspace, record["outbox_before"])
+                    claim = self.save_outputs(identity, event, answer, outputs, workspace=workspace)
         if claim["recovery"] != "deliver":
             return
         if (event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {}).get("kind") == "assistant_digest":
@@ -359,7 +412,7 @@ class ManagedMatrix:
             record["status"] = "completed"
             self.bridge.journal.save()
             return
-        if record.get("task_presentation") == "":
+        if record.get("task_presentation") == "" or claim["saved_result"].strip() == "NO_REPLY":
             # The canonical receipt stays in durable execution/native history.
             # A silent control phase produces no Matrix chat event at all.
             matrix.message_complete(identity)
@@ -373,12 +426,13 @@ class ManagedMatrix:
         room = event["room_id"]
         text = claim["saved_result"]
         content = {"m.relates_to": {"m.in_reply_to": {"event_id": event["event_id"]}},
-                   "org.agentteams.run_id": run_id(event)}
+                   "org.agentteams.run_id": run_id(event), **continuation_reply(event, record)}
         if isinstance(record.get("task_presentation"), str):
             # Business replies use their durable business body; control-only
             # phases have completed without a Matrix message.
             content["org.agentteams.progress_only"] = True
             content["org.agentteams.run"] = {"version": "1", "run_id": run_id(event),
+                **content.get("org.agentteams.run", {}),
                 "blocks": [{"type": "text", "text": record["task_presentation"]}]}
         source = source_agent_reply_user_id(event, self.bridge.agent_ids, self.bridge.user_id)
         mentions = reply_mention_user_ids(event, text, self.bridge.agent_ids, self.bridge.user_id)
@@ -392,7 +446,7 @@ class ManagedMatrix:
             mentions = sorted(set(mentions) | {sender})
         if source:
             content["com.agentteams.auto_source_mention"] = True
-        if event.get("coordination_session"):
+        if event.get("coordination_session") and not record.get("native_admission_failed"):
             content["org.agentteams.progress_only"] = True
         elif mentions:
             content["m.mentions"] = {"user_ids": mentions}

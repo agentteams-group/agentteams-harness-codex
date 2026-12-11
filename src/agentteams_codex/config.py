@@ -4,11 +4,11 @@ import json
 import os
 from pathlib import Path
 import sys
-import subprocess
+import tempfile
 
 import yaml
 from task_recovery import enabled as managed_worker
-from worker_runtime_config import project
+from worker_runtime_config import project, sync_skill_files
 from agentteams_skill_warnings import check_skill, report_warnings
 from .native_telemetry import configuration as native_telemetry_configuration
 from runtime_control import approval_mode, mcp_approval
@@ -83,8 +83,7 @@ def sync_assigned_skills(config: dict, home: Path, plugin: Path, builtin_ids=Non
             prefix = os.getenv("AGENTTEAMS_STORAGE_PREFIX")
             worker = os.getenv("AGENTTEAMS_WORKER_NAME")
             if prefix and worker:
-                subprocess.run(["mc", "mirror", f"{prefix.rstrip('/')}/agents/{worker}/skills/{name}/", str(source), "--overwrite"],
-                               check=True, capture_output=True, timeout=15)
+                sync_skill_files(prefix, worker, name, source)
             check_skill(source)
             destination = target / name
             if not destination.exists():
@@ -93,12 +92,26 @@ def sync_assigned_skills(config: dict, home: Path, plugin: Path, builtin_ids=Non
             warnings.append(f"Skill {name}: load failed ({type(exc).__name__})")
             if name and name not in {".", ".."} and "/" not in name and "\\" not in name:
                 destination = target / name
-                if destination.is_symlink():
+                if destination.is_symlink() and not (destination / "SKILL.md").is_file():
                     destination.unlink()
     home.mkdir(parents=True, exist_ok=True)
     (home / "skill-warnings.json").write_text(json.dumps(warnings))
     report_warnings(warnings)
     return warnings
+
+
+def responses_gateway(config):
+    model = config.get("desired", {}).get("model", {})
+    managed = managed_worker()
+    if not managed and os.getenv("CODEX_AUTH_MODE", "gateway") == "chatgpt":
+        return None
+    gateway = model["gatewayUrl"] if managed else (
+        os.getenv("CODEX_BASE_URL") or model.get("gatewayUrl") or os.getenv("AGENTTEAMS_AI_GATEWAY_URL")
+    )
+    if not gateway:
+        raise ValueError("Codex requires a Responses API gateway URL")
+    gateway = gateway.rstrip("/")
+    return gateway if gateway.endswith("/v1") else gateway + "/v1"
 
 
 def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_attributes=None, task_scope=None) -> tuple[str, str]:
@@ -174,15 +187,26 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
     if task_contract.is_file():
         contract = task_contract.read_text()
         context.append(contract.partition("## Plan as Leader")[0] if role == "manager" else contract)
-    inline = dict(desired.get("inlineConfig", {}))
-    if managed_worker():
-        for field, filename in (("identity", "IDENTITY.md"), ("soul", "SOUL.md"), ("agents", "AGENTS.md")):
-            asset = home.parent / filename
-            if asset.is_file():
-                inline[field] = asset.read_text()
-    for field, value in inline.items():
-        if value:
-            context.append(f"{field}:\n{value}")
+    if desired.get("promptSource") != "workspace-v1":
+        inline = dict(desired.get("inlineConfig", {}))
+        if managed_worker():
+            for field, filename in (("identity", "IDENTITY.md"), ("soul", "SOUL.md"), ("agents", "AGENTS.md")):
+                asset = home.parent / filename
+                if asset.is_file():
+                    inline[field] = asset.read_text()
+        for field, value in inline.items():
+            if value:
+                context.append(f"{field}:\n{value}")
+    data_directory = Path("/opt/agent-data")
+    has_data_volume = role != "manager" and data_directory.is_dir()
+    if has_data_volume:
+        context.append(
+            "Use /opt/agent-data for local files you want to keep after container replacement. "
+            "Install persistent CLI tools and their dependencies in /opt/agent-data/tools, "
+            "with executables in /opt/agent-data/tools/bin. For Node CLI packages, "
+            "use npm install --global --prefix /opt/agent-data/tools. "
+            "Use an image containing the required system packages for tools with system-wide dependencies."
+        )
     # Explicit Worker associations are role contracts, including in Task phases
     # where the native policy deliberately disallows shell/file tools.
     context.extend(f"Assigned Skill {skill.parent.name} (already loaded; follow this contract):\n{skill.read_text()}"
@@ -194,19 +218,9 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
         f'approval_policy = {json.dumps(native_approval_policy(config))}',
         'sandbox_mode = "workspace-write"',
     ]
-    gateway = model_config["gatewayUrl"] if managed_worker() else (
-        os.getenv("CODEX_BASE_URL")
-        or model_config.get("gatewayUrl")
-        or os.getenv("AGENTTEAMS_AI_GATEWAY_URL")
-    )
     # Explicit local-account mode is useful on trusted developer machines.
     # Production uses the Controller-issued gateway credential by default.
-    if managed_worker() or os.getenv("CODEX_AUTH_MODE", "gateway") != "chatgpt":
-        if not gateway:
-            raise ValueError("Codex requires a Responses API gateway URL")
-        gateway = gateway.rstrip("/")
-        if not gateway.endswith("/v1"):
-            gateway += "/v1"
+    if gateway := responses_gateway(config):
         lines += [
             # Responses gateways need not implement Codex's native search tool.
             'web_search = "disabled"',
@@ -219,6 +233,10 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
             "supports_websockets = false",
         ]
     lines += ['[sandbox_workspace_write]', 'exclude_slash_tmp = true']
+    if os.getenv("AGENTTEAMS_CODEX_PROMPT_ORIGIN_SIGNER"):
+        lines.append(f"writable_roots = [{json.dumps(str(workspace))}]")
+    elif has_data_volume:
+        lines.append(f"writable_roots = [{json.dumps(str(data_directory))}]")
     if os.getenv('AGENTTEAMS_CONTROLLER_URL'):
         lines += ['network_access = true']
     lines += [
@@ -246,12 +264,31 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
         f"AGENTTEAMS_PLUGIN_DIR = {json.dumps(str(plugin))}",
         f"TEAMHARNESS_SHARED_DIR = {json.dumps(os.getenv('TEAMHARNESS_SHARED_DIR') or os.getenv('AGENTTEAMS_SHARED_DIR') or str(home.parent / 'shared'))}",
     ]
-    for server in desired.get("mcpServers", []):
+    lines.extend(mcp_config_lines(config))
+    lines += native_telemetry_configuration(trace_attributes)
+    path = home / "config.toml"
+    with tempfile.NamedTemporaryFile(mode="w", dir=home, delete=False) as temporary:
+        if os.getenv("AGENTTEAMS_CODEX_PROMPT_ORIGIN_SIGNER"):
+            os.fchown(temporary.fileno(), 0, 1000)
+            os.fchmod(temporary.fileno(), 0o640)
+        temporary.write("\n".join(lines) + "\n")
+    Path(temporary.name).replace(path)
+    if (task_scope or {}).get('completion'):
+        context.append("你正在总体验收收尾。报告第一句明确写验收通过或需要返工，再列实际交付文件、必要验证证据及限制。正文保持简短，不重复整份需求、不堆砌长验收表格；完整细节保留在报告文件中。通过 task complete 提交真实验收报告，系统会在任务房间保留这段正文并回传原会话；过程折叠后仍须直接看到结论和产物。")
+    context.append("面向用户的开始说明、公开过程摘要、阶段结论和验收报告统一使用中文。发起任务时，系统会完整保存当前 Human 原文；create.spec 只补充本条输入以外不可缺少的前文，当前输入完整时省略 spec，不要复制或改写当前需求来填 spec。你无需发送独立的接收、保存、已通知等回执。")
+    return model, "\n\n".join(filter(None, context))
+
+
+def mcp_config_lines(config: dict) -> list[str]:
+    lines = []
+    seen = {"teamharness"}
+    for server in config.get("desired", {}).get("mcpServers", []):
         name = server.get("name", "")
-        if not name or name == "teamharness":
+        if not name or name in seen:
             raise ValueError(
                 "MCP server names must be unique and must not replace teamharness"
             )
+        seen.add(name)
         lines.append(f"[mcp_servers.{json.dumps(name)}]")
         if mcp_approval(config, name) in {"ask", "allow"}:
             # Keep the SDK asking at its native boundary. The bridge resolves
@@ -271,12 +308,4 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
             ]
         else:
             raise ValueError(f"MCP server {name} requires url or command")
-    lines += native_telemetry_configuration(trace_attributes)
-    path = home / "config.toml"
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text("\n".join(lines) + "\n")
-    temporary.replace(path)
-    if (task_scope or {}).get('completion'):
-        context.append("你正在总体验收收尾。报告第一句明确写验收通过或需要返工，再列实际交付文件、必要验证证据及限制。正文保持简短，不重复整份需求、不堆砌长验收表格；完整细节保留在报告文件中。通过 task complete 提交真实验收报告，系统会在任务房间保留这段正文并回传原会话；过程折叠后仍须直接看到结论和产物。")
-    context.append("面向用户的开始说明、公开过程摘要、阶段结论和验收报告统一使用中文。发起任务时，系统会完整保存当前 Human 原文；create.spec 只补充本条输入以外不可缺少的前文，当前输入完整时省略 spec，不要复制或改写当前需求来填 spec。你无需发送独立的接收、保存、已通知等回执。")
-    return model, "\n\n".join(filter(None, context))
+    return lines

@@ -8,8 +8,10 @@ from .tool_progress import run_id
 
 def trace_attributes(config, event, task_context):
     member = config['member']
+    capture_content = (config.get('desired', {}).get('promptSource') != 'workspace-v1'
+                       and os.getenv('AGENTTEAMS_OTEL_CAPTURE_CONTENT', 'true').lower() in {'true', '1'})
     fields = {'agentteams.runtime': 'codex', 'agentteams.telemetry.schema': 'at.worker.v1',
-              'agentteams.telemetry.capture_content': str(os.getenv('AGENTTEAMS_OTEL_CAPTURE_CONTENT', 'true').lower() in {'true', '1'}).lower(),
+              'agentteams.telemetry.capture_content': str(capture_content).lower(),
               'agentteams.worker.name': member.get('runtimeName') or os.getenv('AGENTTEAMS_WORKER_NAME', 'unknown'),
               'agentteams.room.id': event['room_id'], 'agentteams.run.id': run_id(event)}
     if event['event_id'].startswith('$'):

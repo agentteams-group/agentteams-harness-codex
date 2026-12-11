@@ -282,6 +282,37 @@ class RecoveryTests(unittest.TestCase):
         self.assertFalse(self.bridge.journal.data["events"])
         self.bridge.run_turn.assert_not_called()
 
+    def test_unverified_managed_task_submits_blocker_to_leader_without_replaying_tool(self):
+        self.task["task_plan_id"] = "plan"
+        execution = self.task["execution"]
+        execution["state"] = "needs_verification"
+        operation = {"state": "started", "id": "operation", "evidence": json.dumps([
+            {"id": "call", "name": "mcp__example__lookup", "arguments_sha256": "a" * 64},
+        ])}
+        execution["checkpoint"]["operation"] = operation.copy()
+        self.bridge.plugin = source / "plugins/teamharness"
+        receipt = {"task": {"id": "t1", "status": "submitted", "resultStatus": "BLOCKED",
+                            "submissionId": "submission"},
+                   "notification": {"status": "queued", "recipient": "leader", "eventId": "notify"}}
+        cli = Mock()
+        cli.run.return_value = receipt
+        from agentteams_codex.bridge import common
+        with patch("agentteams_codex.bridge.common",
+                   side_effect=lambda plugin, name: cli if name == "task_cli" else common(plugin, name)):
+            self.bridge.recover_tasks()
+            self.task["status"] = "submitted"
+            self.bridge.recover_tasks()
+
+        cli.run.assert_called_once()
+        report = cli.run.call_args.args[0]
+        self.assertEqual((report["action"], report["status"], report["taskId"], report["team"]),
+                         ("submit", "BLOCKED", "t1", "team"))
+        self.assertIn("mcp__example__lookup", report["summary"])
+        self.assertEqual(execution["checkpoint"]["operation"], operation)
+        self.assertFalse(self.bridge.journal.data["events"])
+        self.bridge.run_turn.assert_not_called()
+        self.recovery.finish_tools.assert_not_called()
+
     def test_saved_result_only_resends_stable_transaction(self):
         self.task["status"] = "submitted"
         cp = self.task["execution"]["checkpoint"]

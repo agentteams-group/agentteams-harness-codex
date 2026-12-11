@@ -11,6 +11,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "src"),
                 str(root / "deepseek-harness/scripts") if (root / "deepseek-harness").exists() else str(root)]
 from agentteams_codex.bridge import Journal, actionable_events
 from agentteams_codex.managed_matrix import ManagedMatrix
+from agentteams_codex.tool_progress import ToolProgress
 from agentteams_codex.tool_hook import checkpoint_tool, confirm_native_tool
 from agentteams_receipts import Receipts
 from task_recovery import RecoveryConflict
@@ -18,6 +19,179 @@ from worker_matrix_state import matrix_event_key
 
 
 class ManagedTests(unittest.TestCase):
+    def test_unmentioned_human_message_uses_leader_intake_without_mutating_event(self):
+        managed = ManagedMatrix.__new__(ManagedMatrix)
+        room = "!team:test"
+        managed.joined = {room}
+        managed.decode = actionable_events
+        managed.bridge = Mock(user_id="@leader:test", agent_ids={"@worker:test"}, rooms={room: "team"},
+                              config={"member": {"role": "team_leader"}})
+        raw = {"type": "m.room.message", "event_id": "$input", "sender": "@human:test",
+               "content": {"msgtype": "m.text", "body": "Please update the result"}}
+        with patch.dict(os.environ, {"AGENTTEAMS_MATRIX_DOMAIN": "test"}), patch(
+            "agentteams_codex.managed_matrix.leader_room_input", return_value={"eligible": True},
+        ) as route:
+            event = managed.event(room, raw)
+            self.assertEqual(event["leader_intake"], {"eligible": True})
+            self.assertEqual(event["body"], raw["content"]["body"])
+            self.assertNotIn("m.mentions", raw["content"])
+            self.assertEqual(managed.bridge.rooms[room], "team")
+            route.assert_called_once()
+            managed.bridge.config["member"]["role"] = "worker"
+            self.assertIsNone(managed.event(room, raw))
+            route.assert_called_once()
+
+    def test_saved_no_reply_closes_leader_intake_without_any_room_message(self):
+        managed = ManagedMatrix.__new__(ManagedMatrix)
+        event = {"leader_intake": {"eligible": True}, "shared_key": "key",
+                 "room_id": "!team:test", "event_id": "$input"}
+        managed.bridge = Mock()
+        managed.matrix = Mock()
+        managed.matrix.message.return_value = {"recovery": "deliver"}
+        managed.matrix.message_claim.return_value = {"recovery": "deliver", "identity": {},
+            "saved_result": "NO_REPLY"}
+        with patch("agentteams_codex.managed_matrix.publish_raw_saved") as send:
+            managed.message_turn({"event": event})
+        send.assert_not_called()
+        managed.matrix.message_complete.assert_called_once_with({})
+        wire = Mock()
+        progress = ToolProgress(wire, event, "run")
+        progress.update("item/completed", {"type": "reasoning", "id": "thought", "summary": ["done"]})
+        progress.finish("quiet")
+        wire.send_content.assert_not_called()
+
+    def test_saved_no_reply_to_worker_is_silent_without_leader_intake(self):
+        managed = ManagedMatrix.__new__(ManagedMatrix)
+        event = {"shared_key": "key", "room_id": "!task:test", "event_id": "$worker",
+                 "sender": "@worker:test", "auto_source_mention": True}
+        managed.bridge = Mock()
+        managed.matrix = Mock()
+        managed.matrix.message.return_value = {"recovery": "deliver"}
+        managed.matrix.message_claim.return_value = {"recovery": "deliver", "identity": {},
+            "saved_result": "  NO_REPLY\n"}
+        with patch("agentteams_codex.managed_matrix.publish_raw_saved") as send:
+            managed.message_turn({"event": event})
+        send.assert_not_called()
+        managed.matrix.message_complete.assert_called_once_with({})
+
+    def test_history_degradation_dispatches_new_work_replies_and_does_not_block_scan(self):
+        legacy, degraded, active, healthy = "!legacy:t", "!degraded:t", "!active:t", "!healthy:t"
+        def coverage(**details):
+            return {"gaps": ["g"], "backfill": {"g": details}}
+        def item(room, event, **checkpoint):
+            return {"room_id": room, "event_id": event, "intent": "message", "input": {},
+                    "execution": {"checkpoint": checkpoint}}
+        managed = ManagedMatrix.__new__(ManagedMatrix)
+        managed.scan_confirmed = False
+        managed.joined = {legacy, degraded, active, healthy}
+        managed.bridge = Mock(user_id="@worker:t")
+        managed.receipts = Mock()
+        managed.matrix = Mock()
+        managed.raw = Mock()
+        managed.event = Mock(side_effect=lambda room, row: {"room_id": room, **row})
+        managed.control = Mock(return_value=False)
+        rows = {
+            "legacy": item(legacy, "$legacy"),
+            "recent": item(degraded, "$recent"),
+            "blocked": item(active, "$blocked"),
+            "saved": item(active, "$saved", delivery="pending", result={"sha256": "saved"}),
+            "uncertain": item(degraded, "$uncertain", operation={"state": "unknown"}),
+            "healthy": item(healthy, "$healthy"),
+        }
+        state = {"pending": list(rows), "rooms": {legacy: coverage(boundary=True),
+                 degraded: coverage(degraded="budget"), active: coverage(from_token="more"), healthy: {}}}
+        managed.matrix.input.side_effect = rows.get
+        managed.raw.poll.return_value = {"state": state}, {}
+        with patch("agentteams_codex.managed_matrix.requires_room_history", return_value=True):
+            events, failures = managed.poll()
+            self.assertEqual([event["event_id"] for event in events], ["$legacy", "$recent", "$saved", "$healthy"])
+            self.assertEqual(failures, {})
+            self.assertFalse(managed.scan_confirmed)
+            self.assertEqual(managed.degraded_history_rooms, {legacy, degraded})
+            self.assertNotIn("$saved", [call.args[0]["event_id"] for call in managed.control.call_args_list])
+            state["rooms"][active] = coverage(boundary=True)
+            events, failures = managed.poll()
+        self.assertIn("$blocked", managed.available)
+        self.assertNotIn("$uncertain", managed.available)
+        self.assertEqual(failures, {})
+        self.assertTrue(managed.scan_confirmed)
+
+    def test_pending_room_failure_retains_authority_gate_and_leaves_healthy_work(self):
+        blocked, healthy = "!blocked:t", "!healthy:t"
+        managed = ManagedMatrix.__new__(ManagedMatrix)
+        managed.scan_confirmed = False
+        managed.joined = {blocked, healthy}
+        managed.bridge = Mock(user_id="@worker:t")
+        managed.receipts = Mock()
+        managed.matrix = Mock()
+        managed.matrix.input.side_effect = lambda key: {
+            "room_id": key, "event_id": "$" + key, "intent": "message", "input": {}}
+        managed.raw = Mock()
+        managed.raw.poll.return_value = {"state": {"pending": [blocked, healthy], "rooms": {}}}, {}
+        failure = RecoveryConflict("room encryption or authority unavailable")
+        managed.raw.require_room.side_effect = [failure, None]
+        managed.event = Mock(side_effect=lambda room, row: {"room_id": room, **row})
+        managed.control = Mock(return_value=False)
+        events, failures = managed.poll()
+        self.assertEqual([event["room_id"] for event in events], [healthy])
+        self.assertEqual(failures, {blocked: failure})
+        self.assertFalse(managed.scan_confirmed)
+        managed.control.assert_called_once()
+
+    def test_degraded_room_can_start_a_new_native_thread_without_reloading_unavailable_history(self):
+        room = "!room:t"
+        managed = ManagedMatrix.__new__(ManagedMatrix)
+        managed.degraded_history_rooms = {room}
+        managed.matrix = Mock()
+        managed.bridge = Mock(user_id="@worker:t", agent_ids=set(), rooms={}, config={}, workspace=Path("/tmp"))
+        managed.bridge.journal.data = {"events": {}}
+        managed.bridge.run_turn.return_value = "New answer"
+        event = {"room_id": room, "event_id": "$new", "shared_key": "key", "sender": "@user:t", "body": "New request"}
+        identity = {"generation": 3}
+        managed.matrix.message.return_value = {"recovery": "resume"}
+        admitted = {"identity": identity, "recovery": "resume", "execution": {},
+                    "checkpoint_digest": "digest", "input": {}}
+        managed.matrix.message_claim.side_effect = [admitted, {**admitted, "recovery": "done"}]
+        managed.save_outputs = Mock(return_value={"recovery": "deliver", "saved_result": "New answer",
+                                                   "execution": {"checkpoint": {}}})
+        sessions = Mock()
+        sessions.load.return_value = {"generation": 3, "checkpoint_digest": "digest", "config_generation": 1}
+        sessions.usable.return_value = False
+        record = {"event": event, "outbox_before": []}
+        with patch("agentteams_codex.managed_matrix.WorkerSessions", return_value=sessions), \
+             patch("agentteams_codex.managed_matrix.rollout_digest", return_value=None), \
+             patch("agentteams_codex.managed_matrix.raw_room_history", side_effect=RecoveryConflict("old gap")) as history, \
+             patch("agentteams_codex.managed_matrix.changed_outbox_files", return_value=[]), \
+             patch("agentteams_codex.managed_matrix.publish_raw_saved", return_value="$reply") as send:
+            managed.message_turn(record)
+            managed.message_turn(record)
+        history.assert_not_called()
+        managed.bridge.run_turn.assert_called_once()
+        self.assertEqual(managed.bridge.run_turn.call_args.args[0]["body"], "New request")
+        send.assert_called_once()
+        managed.matrix.message_delivered.assert_called_once_with(identity, "$reply")
+
+    def test_recovered_turn_refreshes_missing_membership_without_bypassing_matrix(self):
+        room = "!new-task:test"
+        event = {"room_id": room, "recovery": {"task_id": "task", "team_id": "team"}}
+        for current in ([], [room]):
+            with self.subTest(joined=bool(current)):
+                managed = ManagedMatrix.__new__(ManagedMatrix)
+                managed.joined = {"!other:test"}
+                managed.bridge = Mock(rooms={})
+                managed.bridge.matrix.request.return_value = {"joined_rooms": current}
+                managed.matrix = Mock()
+                managed.matrix.load.return_value = {"state": {"pending": []}}
+                if current:
+                    managed.commit_for_turn(Mock(), "thread", event)
+                    managed.matrix.load.assert_called_once_with()
+                    self.assertEqual(managed.bridge.rooms[room], "team")
+                else:
+                    with self.assertRaisesRegex(RecoveryConflict, "left the Matrix room"):
+                        managed.commit_for_turn(Mock(), "thread", event)
+                    managed.matrix.load.assert_not_called()
+                managed.bridge.matrix.request.assert_called_once_with("GET", "/_matrix/client/v3/joined_rooms")
+
     def test_joined_task_room_survives_runtime_room_cache_refresh(self):
         managed = ManagedMatrix.__new__(ManagedMatrix)
         managed.joined = {"!task:test"}
@@ -313,6 +487,38 @@ class ManagedTests(unittest.TestCase):
 
 
 class InactivePhaseTests(unittest.TestCase):
+    def test_unverified_coordination_input_sends_one_failure_without_repeating_inference(self):
+        from agentteams_codex.admission import NativeAdmissionBlocked
+        managed = ManagedMatrix.__new__(ManagedMatrix)
+        managed.matrix = matrix = Mock()
+        identity = {'generation': 3}
+        matrix.message.return_value = {'recovery': 'resume'}
+        resumed = {'identity': identity, 'recovery': 'resume', 'execution': {'checkpoint': {}},
+                   'checkpoint_digest': 'digest', 'input': {'room_id': '!old:test', 'event_id': '$old'}}
+        delivering = {'identity': identity, 'recovery': 'deliver', 'execution': {'checkpoint': {}},
+                      'saved_result': '处理失败：此前的任务操作尚需核验，本轮已停止。后续消息可以继续处理。'}
+        matrix.message_claim.side_effect = [resumed, {**delivering, 'recovery': 'done'}]
+        matrix.message_save_reply.return_value = delivering
+        managed.bridge = bridge = Mock(workspace=Path('/tmp'), user_id='@leader:test', agent_ids=set(), rooms={}, config={})
+        bridge.run_turn.side_effect = NativeAdmissionBlocked('unknown review')
+        record = {'event': {'shared_key': 'key', 'room_id': '!old:test', 'event_id': '$old',
+                           'sender': '@browser:test', 'body': 'old notification', 'coordination_session': 'review-1'},
+                  'outbox_before': [], 'task_presentation': ''}
+        sessions = Mock()
+        sessions.load.return_value = {'generation': 3, 'checkpoint_digest': 'digest', 'config_generation': 1}
+        sessions.usable.return_value = False
+        with patch('agentteams_codex.managed_matrix.WorkerSessions', return_value=sessions), \
+             patch('agentteams_codex.managed_matrix.rollout_digest', return_value=None), \
+             patch('agentteams_codex.managed_matrix.requires_room_history', return_value=False), \
+             patch('agentteams_codex.managed_matrix.publish_raw_saved', return_value='$failure') as send:
+            managed.message_turn(record)
+            managed.message_turn(record)
+        bridge.run_turn.assert_called_once()
+        matrix.message_save_reply.assert_called_once_with(identity, delivering['saved_result'])
+        matrix.message_delivered.assert_called_once_with(identity, '$failure')
+        send.assert_called_once()
+        self.assertNotIn('org.agentteams.progress_only', send.call_args.kwargs['content'])
+
     def test_retired_phase_retires_input_without_model_delivery_or_retry(self):
         from agentteams_codex.task_protocol import InactiveTaskPhase
         managed = ManagedMatrix.__new__(ManagedMatrix)

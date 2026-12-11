@@ -2,7 +2,9 @@
 
 import json
 import hashlib
-from contextlib import closing
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager, nullcontext
 from importlib.util import find_spec
 import os
 import re
@@ -20,17 +22,23 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .client import Client, CodexError, completed_answer
+import yaml
+
+from .client import Client, CodexError, collect_answer, completed_answer, final_answer
 from .native_input import rollout_digest, checkpoint_rows_present, saved_message
 from .input_barrier import InputBarrier, ENV as BARRIER_ENV
 from .admission import Scope as NativeScope, ENV as SCOPE_ENV, COMMAND_ENV as ADMISSION_COMMAND_ENV, locked
 from .managed_matrix import ManagedMatrix
 from .tool_hook import require_hooks
-from .tool_progress import ToolProgress, run_id
-from .config import managed_worker, native_approval_policy, prepare, read_runtime, sync_assigned_skills, _role
+from .tool_progress import ToolProgress, continuation_reply, run_id
+from .config import managed_worker, mcp_config_lines, native_approval_policy, prepare, read_runtime, responses_gateway, sync_assigned_skills, _role
+from .user_prompt import workspace_prompt_for_turn
+from agentteams_prompt_origin import PromptInputs
+from .protected_turn import ProtectedTurns
 from .task_protocol import CONTEXT_ENV, prepare_turn, delivery_context, common
 from .native_telemetry import trace_attributes, turn_config_args
 from .mcp_approvals import automatic_native_response, automatic_response, is_tool_approval, decision as mcp_decision
+
 try:
     from runtime_observability import event as trace_event
 except ImportError:
@@ -40,6 +48,8 @@ except ImportError:
 # The transport and file helpers are consumed unchanged from a pinned AT
 # commit. Runtime execution and Codex state belong to this repository.
 from agentteams_receipts import Receipts, completed_turns
+from runtime_feedback import supplement_feedback
+from worker_runtime_config import WORKER_CONFIG_REFRESH_SECONDS, refresh_worker_snapshot
 from matrix_channel import MatrixClient, matrix_events, matrix_transaction_id
 try:
     from autonomous_checks import tracks_native_activity
@@ -69,6 +79,9 @@ from matrix_bridge import (
     manager_allowed_senders,
     discover_manager_rooms,
 )
+
+MAX_STANDALONE_ATTEMPTS = 4
+SUPPLEMENT_FEEDBACK_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="supplement-feedback")
 
 
 def actionable_events(payload, rooms, user_id, agents, allowed_senders=None):
@@ -252,6 +265,18 @@ def task_thread(home, recovery, task, work):
     return (ref if sessions.usable(view, ref, rollout_digest(home, ref)) else None), view
 
 
+def supplement_text(event_id, body):
+    return (
+        f"[Matrix {event_id}]\n"
+        "This is a supplement to the current request. "
+        "Keep earlier requirements unless the user explicitly changes or withdraws them. "
+        "If the supplement changes what you will do next, post a brief public commentary update before continuing. "
+        "Address the original request and all applicable supplements in one final response. "
+        "Use separate sections for distinct deliverables.\n\n"
+        f"{body}"
+    )
+
+
 class Bridge:
     def __init__(self):
         self.name = os.environ["AGENTTEAMS_WORKER_NAME"]
@@ -271,10 +296,13 @@ class Bridge:
         self.last_sync = 0
         self.reported_ready = False
         self.config = read_runtime(self.runtime_path)
+        self.prompt_inputs = PromptInputs()
+        self.protected_turns = ProtectedTurns(self.home, self.workspace)
         self.refresh_context()
         self.managed = ManagedMatrix(self, actionable_events) if managed_worker() else None
         self.manager_receipts = (Receipts(self.home.parent)
             if self.config.get("member", {}).get("role") == "manager" else None)
+        self.manager_receipt_wake = threading.Event() if self.manager_receipts else None
         self.scan_ready = threading.Event()
         self.handoff_scanned = False
 
@@ -383,7 +411,7 @@ class Bridge:
                     continue
                 environment = {**os.environ, 'CODEX_GATEWAY_KEY': self.config.get('desired', {}).get('model', {}).get('gatewayKey', ''),
                                CONTEXT_ENV: json.dumps({'role': _role(self.config), 'sourceEvent': key, 'sources': []})}
-                with Client(self.workspace, env=environment) as client:
+                with self.native_client(self.workspace, environment) as client:
                     client.request('thread/resume', {'threadId': pending['thread_id']})
                     self.inject_handoff_context(client, key, receipts)
             except Exception as error:
@@ -413,6 +441,25 @@ class Bridge:
             return True
         return False
 
+    def report_unverified_task(self, task, team):
+        if task["status"] != "in_progress" or not task.get("task_plan_id"):
+            return False
+        operation = (task["execution"].get("checkpoint") or {}).get("operation") or {}
+        if operation.get("state") != "started":
+            return False
+        names = ", ".join(call["name"] for call in json.loads(operation.get("evidence") or "[]"))
+        summary = f"The outcome of {names or 'a prior tool call'} requires verification before the work can continue."
+        task_id = task["task_id"]
+        result = common(self.plugin, "task_cli").run({
+            "action": "submit", "taskId": task_id, "team": team, "status": "BLOCKED", "summary": summary,
+        })
+        receipt = common(self.plugin, "task_receipt").task_receipt(result, task_id, "submit")
+        if receipt is None or result["task"].get("resultStatus") != "BLOCKED":
+            return False
+        trace_event("task.recovery.blocker_submitted", team_id=team, task_id=task_id,
+                    operation_id=operation["id"], generation=task["execution"]["generation"])
+        return True
+
     def recover_tasks(self, only_task=None, busy_rooms=()):
         from task_recovery import Recovery, enabled
         if not enabled() or self.config.get("member", {}).get("role") == "manager":
@@ -437,6 +484,8 @@ class Bridge:
             execution = task["execution"]
             if execution["state"] == "needs_verification":
                 if self.recover_denied_tool(recovery, task, team):
+                    continue
+                if self.report_unverified_task(task, team):
                     continue
                 trace_event("task.recovery.verify", team_id=team, task_id=task_id, generation=execution["generation"])
                 continue
@@ -504,6 +553,36 @@ class Bridge:
             self.matrix = MatrixClient(os.environ["AGENTTEAMS_MATRIX_URL"], os.environ["AGENTTEAMS_WORKER_MATRIX_TOKEN"])
             sync_assigned_skills(self.config, self.home, self.plugin)
 
+    def watch_runtime_config(self):
+        prefix = os.getenv("AGENTTEAMS_STORAGE_PREFIX")
+        if not prefix:
+            return
+
+        def validate(candidate):
+            config = read_runtime(candidate)
+            _role(config)
+            mcp_config_lines(config)
+            _, rooms = runtime_matrix_context(candidate, self.name, os.environ["AGENTTEAMS_MATRIX_DOMAIN"])
+            if not rooms:
+                raise ValueError("runtime.yaml has no Matrix rooms")
+            return config
+
+        while not self.stop.is_set():
+            try:
+                with self.config_lock:
+                    changed = refresh_worker_snapshot(self.runtime_path, prefix, self.name, validate)
+                    if changed is not None:
+                        self.config = changed
+                        self.refresh_context()
+                        trace_event("runtime.config_refreshed", generation=changed.get("metadata", {}).get("generation"))
+                    else:
+                        warnings = self.home / "skill-warnings.json"
+                        if warnings.is_file() and json.loads(warnings.read_text()):
+                            sync_assigned_skills(self.config, self.home, self.plugin)
+            except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError, yaml.YAMLError) as error:
+                trace_event("runtime.config_refresh_failed", error_type=type(error).__name__)
+            self.stop.wait(WORKER_CONFIG_REFRESH_SECONDS)
+
     def persist_codex(self, *, include_workspace=True):
         prefix = os.getenv("AGENTTEAMS_STORAGE_PREFIX")
         if prefix and include_workspace:
@@ -540,6 +619,37 @@ class Bridge:
             common(self.plugin, "task_receipt").ack_delivery_context(
                 self.journal.data.setdefault("task_delivery_context", {}), acknowledgements)
         self.journal.save()
+
+    def checkpoint_direct_steers(self, thread_id, pending):
+        if not pending:
+            return
+        try:
+            committed = [event_id for event_id, text in pending.items()
+                         if saved_message(self.home, thread_id, "user", text)]
+            if not committed:
+                return
+            self.persist_codex(include_workspace=False)
+            with self.journal.lock:
+                for event_id in committed:
+                    self.journal.data["events"][event_id]["input_checkpointed"] = True
+                self.journal.save()
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return
+        for event_id in committed:
+            del pending[event_id]
+
+    def checkpoint_group_steers(self, thread_id, group, pending):
+        try:
+            committed = [(control, text) for control, text in pending
+                         if saved_message(self.home, thread_id, "user", text)]
+            if not committed:
+                return
+            self.persist_codex(include_workspace=False)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return
+        for control, text in committed:
+            group.settle(control, "accepted")
+            pending.remove((control, text))
 
     def reply(self, event, text, suffix, approval=None):
         if not approval and (event.get('_task_protocol_meta') or {}).get('teamharness_coordination', {}).get('kind') == 'assistant_digest':
@@ -630,11 +740,10 @@ class Bridge:
                 if not body.strip():
                     return True
                 self.journal.ingest([{**event, "control": True}], self.journal.data["cursor"])
-            verb = ("/redirect" if event.get("kind") == "image" else "/steer") if control["action"] == "steer" else "/cancel"
+            verb = "/steer" if control["action"] == "steer" else "/cancel"
             argument = body
         if verb not in {"/cancel", "/steer", "/approve", "/reject", "/answer"}:
-            if verb != "/redirect" or control is None:
-                return False
+            return False
         admin = self.config.get("team", {}).get("admin", {}).get("matrixUserId")
         if not active or event["room_id"] != active["event"]["room_id"]:
             self.reply(event, "No Codex turn is active in this room.", "control")
@@ -659,6 +768,8 @@ class Bridge:
                     active.get("turn_id"),
                 )
             )
+            if control and verb == "/steer":
+                self.acknowledge_inbox_input(event)
         return True
 
     def direct_member(self, event):
@@ -677,7 +788,7 @@ class Bridge:
         self.matrix.send_content(event["room_id"], {
             "msgtype": "m.notice", "body": {"running": "正在执行", "stopping": "正在停止", "stopped": "已停止", "completed": "本轮已结束", "failed": "执行失败"}[status],
             "com.agentteams.execution": {"run_id": event["event_id"], "status": status,
-                "capabilities": ["stop", "steer"], "steering_mode": "native",
+                "capabilities": ["stop", "steer", "steer_media"], "steering_mode": "native",
                 **({"message_id": message_id} if message_id else {})},
         }, f"codex:{event['event_id']}:execution:{status}")
 
@@ -696,30 +807,34 @@ class Bridge:
                     {},
                 )
 
+    def observe_prompt_inputs(self, since, payload):
+        if _role(self.config) == "leader":
+            room = (self.config.get("team") or {}).get("teamRoomId")
+            if room:
+                self.prompt_inputs.observe(since, payload, room)
+
+    def acknowledge_inbox_input(self, event):
+        receipts = getattr(self, "manager_receipts", None)
+        if event["sender"] == self.user_id or event.get("coordination_session"):
+            return
+        try:
+            if receipts is not None:
+                receipts.acknowledge_inbox(event["room_id"], event["event_id"], wake=self.manager_receipt_wake)
+        except sqlite3.Error as error:
+            trace_event("receipt.inbox_deferred", event_id=event["event_id"], error_type=type(error).__name__)
+
+    def ingest_local_messages(self, events, cursor, completed):
+        self.journal.ingest(events, cursor, completed)
+        # Manager already owns these inputs durably, independently of native dispatch.
+        for event in events:
+            if not event.get("control"):
+                self.acknowledge_inbox_input(event)
+
     def poll(self):
         while not self.stop.is_set():
-            stage = "config.refresh"
+            stage = "receipts.flush"
             try:
                 self.flush_question_receipts()
-                prefix = os.getenv("AGENTTEAMS_STORAGE_PREFIX")
-                if prefix:
-                    temporary = self.runtime_path.with_suffix(".incoming")
-                    mc(
-                        "cp",
-                        f"{prefix}/agents/{self.name}/runtime/runtime.yaml",
-                        str(temporary),
-                    )
-                    if temporary.read_bytes() != self.runtime_path.read_bytes():
-                        read_runtime(temporary)
-                        temporary.replace(self.runtime_path)
-                        self.config = read_runtime(self.runtime_path)
-                        self.refresh_context()
-                    else:
-                        temporary.unlink()
-                        warnings = self.home / "skill-warnings.json"
-                        if warnings.is_file() and json.loads(warnings.read_text()):
-                            with self.config_lock:
-                                sync_assigned_skills(self.config, self.home, self.plugin)
                 if getattr(self, "managed", None):
                     stage = "matrix.shared_sync"
                     queued, failures = self.managed.poll()
@@ -736,6 +851,7 @@ class Bridge:
                     cursor = self.journal.data["cursor"]
                     stage = "matrix.sync"
                     payload = self.matrix.sync(cursor or None, 1000)
+                    self.observe_prompt_inputs(cursor, payload)
                     stage = "matrix.events"
                     allowed_senders = None
                     if self.config.get("member", {}).get("role") == "manager":
@@ -789,7 +905,7 @@ class Bridge:
                             queued.append({**event, "control": True})
                         else:
                             queued.append(event)
-                    self.journal.ingest(queued, payload.get("next_batch", cursor), completed)
+                    self.ingest_local_messages(queued, payload.get("next_batch", cursor), completed)
                     self.scan_ready.set()
                 for received in queued:
                     trace_event("message.received", room_id=received["room_id"], event_id=received["event_id"], sender=received["sender"])
@@ -840,6 +956,43 @@ class Bridge:
                 "The quoted text is context; only the current user reply can authorize a follow-up.\n")
 
     @tracks_native_activity
+    def report_interrupted_task(self, identity):
+        task_id = identity["task_id"]
+        result = common(self.plugin, "task_cli").run({
+            "action": "submit", "taskId": task_id, "team": identity["team_id"],
+            "status": "BLOCKED", "summary": "An authorized operator stopped the current execution.",
+        })
+        receipt = common(self.plugin, "task_receipt").task_receipt(result, task_id, "submit")
+        return receipt is not None and result["task"].get("resultStatus") == "BLOCKED"
+
+    @contextmanager
+    def native_client(self, directory, environment, source_event="", scope=None, barrier=None,
+                      origin_active=lambda: True, **options):
+        protected = getattr(self, "protected_turns", None)
+        launch = (protected.launch(environment, source_event, os.getenv("AGENTTEAMS_WORKER_CR_NAME") or self.name,
+                                   scope, barrier, origin_active) if protected and protected.signer else nullcontext((environment, None)))
+        with launch as (env, command):
+            if command:
+                options["command"] = command
+            with Client(directory, env=env, **options) as client:
+                yield client
+
+    def steer_input(self, client, thread_id, turn_id, event, text, workspace):
+        kind = event.get("kind", "text")
+        options = {}
+        if kind in {"image", "file"}:
+            text, attachment = materialize_attachment(
+                event, self.matrix, workspace,
+                int(os.getenv("AGENTTEAMS_MATRIX_ATTACHMENT_MAX_BYTES", str(25 * 1024 * 1024))),
+            )
+            if kind == "image":
+                options["image"] = attachment
+        text = supplement_text(event["event_id"], text)
+        client.control("turn/steer", thread_id, turn_id, text, **options)
+        trace_event("message.steered", event_id=event["event_id"], room_id=event["room_id"],
+                    thread_id=thread_id, turn_id=turn_id, kind=kind)
+        return text
+
     def run_turn(self, event, record):
         trace_event("turn.begin", room_id=event["room_id"], event_id=event["event_id"])
         config = read_runtime(self.runtime_path)
@@ -898,7 +1051,28 @@ class Bridge:
         if event.get("message_execution"):
             environment["AGENTTEAMS_CODEX_MESSAGE_EXECUTION"] = json.dumps(event["message_execution"])
             thread_id = event["thread_id"]
+        task_identity = event.get("recovery")
+        automatic_agent_reply = (not task_identity and not event.get("coordination_session")
+                                 and event.get("auto_source_mention") is True and event["sender"] in self.agent_ids)
+        allow_empty_reply = bool(event.get("leader_intake") or automatic_agent_reply)
         reminder_context = self.assistant_reminder_context(event)
+        if automatic_agent_reply:
+            reminder_context += (
+                "This response from a registered Agent automatically addressed you. Decide whether it needs further action. "
+                "If it merely answers your previous question, shares a result that needs no review, or closes a conversation, "
+                "end with an empty final answer. Avoid a receipt, thanks, restatement or closing note. "
+                "If it asks a substantive question, raises a blocker, needs a decision or requires an update you owe the human, "
+                "take the next step and send only what is needed.\n"
+            )
+        if intake := event.get("leader_intake"):
+            from leader_room_input import TRIAGE_INSTRUCTIONS
+
+            instructions += "\n\n" + TRIAGE_INSTRUCTIONS
+            reminder_context += f"{TRIAGE_INSTRUCTIONS}\n"
+            reminder_context += "When delegating in this room, use the Worker's full Matrix ID so the mention delivers.\n"
+            if task_id := intake.get("taskId"):
+                reminder_context += f"Current Task ID: {task_id}\n"
+            reminder_context += "Original human message follows:\n"
         text, image = event["body"], None
         if reminder_context and text.startswith("> <@"):
             text = re.sub(r"^(?:> [^\r\n]*\r?\n)+\r?\n", "", text, count=1)
@@ -918,7 +1092,17 @@ class Bridge:
             if event["kind"] == "image":
                 image = attachment
         trace_event("inference.begin", model=model, room_id=event["room_id"], event_id=event["event_id"], layer="agent_turn")
-        with InputBarrier() as input_barrier, Client(working_directory, env={**environment, BARRIER_ENV: input_barrier.path},
+        prompt = workspace_prompt_for_turn(config, _role(config))
+        protected = getattr(self, "protected_turns", None)
+        source_event = (self.prompt_inputs.take(record["event"])
+                        if protected and protected.signer and _role(config) == "leader" else "")
+        if protected and protected.signer and _role(config) == "leader":
+            trace_event("prompt.origin", event_id=event["event_id"], current_matrix_input=bool(source_event))
+        origin_revoked = threading.Event()
+        with InputBarrier() as input_barrier, self.native_client(working_directory, {**environment, BARRIER_ENV: input_barrier.path},
+                source_event=source_event, scope=native_scope, barrier=input_barrier,
+                origin_active=lambda: not origin_revoked.is_set(),
+                workspace_prompt=prompt,
                 trace_context=(event.get("_task_protocol_meta") or {}).get("otel_carrier"),
                 config_args=turn_config_args(trace_attributes(config, event, task_context))) as client:
             if event.get("message_execution") or event.get("recovery") or any(task_context.get(key) for key in ("planning", "review", "completion")):
@@ -939,7 +1123,9 @@ class Bridge:
                 self.managed.commit_for_turn(client, thread_id, event)
                 if event.get("message_execution"):
                     self.managed.remember_message(event, thread_id)
-            recovered = completed_answer(thread, event["event_id"], terminal_only=bool(event.get("message_execution") or event.get("recovery")))
+            recovered = completed_answer(thread, event["event_id"],
+                                         terminal_only=bool(event.get("message_execution") or task_identity),
+                                         allow_empty=allow_empty_reply)
             if recovered is not None:
                 presentation = native_scope.presentation()
                 if presentation is None:
@@ -949,6 +1135,9 @@ class Bridge:
                     self.journal.save()
                     self.finish_task_delivery(client, event, record, native_scope, thread_id)
                     return native_scope.reply() or recovered
+                if event.get("leader_intake"):
+                    from leader_room_input import leader_result
+                    return leader_result(recovered)
                 return recovered
             if record.get("status") == "running" and not (event.get("recovery") or event.get("message_execution")):
                 # The original start may have reached the model before a crash.
@@ -974,29 +1163,77 @@ class Bridge:
             group = None
             group_stop = None
             group_inputs = []
+            direct_steers = {}
+            advertise_task = bool(task_identity and not direct and find_spec("group_matrix"))
+            next_task_advertisement = 0.0
             if direct:
                 self.execution_status(event, "running")
-            elif (event.get("message_execution") and not event.get("recovery")
+            elif (event.get("message_execution") and not task_identity and not event.get("leader_intake")
+                    and not automatic_agent_reply
                     and not event.get("coordination_session") and find_spec("group_matrix")):
                 from group_matrix import GroupRun
                 group = GroupRun.start("codex", event["room_id"], event["sender"], run_id(event),
-                                       request=lambda *args: self.matrix.request(*args, timeout=5))
-            redirects = []
+                                       steer_media=True, request=lambda *args: self.matrix.request(*args, timeout=5))
             terminal = None
             self.journal.save()
             answers = []
             timeout = os.getenv("CODEX_TASK_TIMEOUT_SECONDS")
             deadline = time.monotonic() + int(timeout) if timeout else None
-            tool_progress = ToolProgress(self.matrix, event, run_id(event))
+            tool_progress = ToolProgress(self.matrix, event, run_id(event), defer=allow_empty_reply)
+            feedback = None
+            latest_inputs = deque(maxlen=4)
+
+            def show_continuation(source):
+                nonlocal feedback
+                supplement_id = source["event_id"]
+                record["supplement_event_id"] = supplement_id
+                tool_progress.continue_after(supplement_id)
+                latest_inputs.append({"kind": source.get("kind", "text"), "text": source["body"][:3000]})
+                if tool_progress.background or allow_empty_reply or not environment["CODEX_GATEWAY_KEY"]:
+                    return
+                try:
+                    gateway = responses_gateway(config)
+                    if not gateway:
+                        return
+                    if feedback:
+                        feedback[1].cancel()
+                    context = {"original_request": event["body"][:3000],
+                               "latest_user_messages": list(latest_inputs),
+                               "tool_progress": tool_progress.recent_tool_states()}
+                    feedback = (supplement_id, SUPPLEMENT_FEEDBACK_POOL.submit(
+                        supplement_feedback, (gateway, environment["CODEX_GATEWAY_KEY"], model, "responses"), context))
+                except Exception as error:
+                    trace_event("supplement.feedback_failed", event_id=supplement_id, error_type=type(error).__name__)
+
+            def flush_feedback():
+                nonlocal feedback
+                if not feedback or not feedback[1].done():
+                    return
+                supplement_id, result = feedback
+                feedback = None
+                try:
+                    tool_progress.publish_feedback(supplement_id, result.result())
+                except Exception as error:
+                    trace_event("supplement.feedback_failed", event_id=supplement_id, error_type=type(error).__name__)
+
+            silent = False
             try:
                 while not self.stop.is_set():
+                    flush_feedback()
                     input_barrier.serve(client, thread_id, turn["id"],
                         lambda frame: self.checkpoint_refreshed_input(record, frame),
                         context=task_context, home=self.home)
                     self.checkpoint_input(client, thread_id, turn["id"], record)
+                    self.checkpoint_direct_steers(thread_id, direct_steers)
                     if deadline is not None and time.monotonic() > deadline:
                         client.control("turn/interrupt", thread_id, turn["id"])
                         raise TimeoutError("Codex task timed out")
+                    if advertise_task and not group and time.monotonic() >= next_task_advertisement:
+                        from group_matrix import GroupRun
+                        next_task_advertisement = time.monotonic() + 2
+                        group = GroupRun.start("codex", event["room_id"], event["sender"], run_id(event),
+                                               task=task_identity, steer_media=True,
+                                               request=lambda *args: self.matrix.request(*args, timeout=5))
                     if group:
                         for control in group.poll():
                             if group_stop:
@@ -1004,18 +1241,17 @@ class Bridge:
                                 continue
                             try:
                                 if control["action"] == "steer":
-                                    text = f"[Matrix {control['event_id']}]\n{control['body']}"
-                                    client.control("turn/steer", thread_id, turn["id"], text)
+                                    origin_revoked.set()
+                                    text = self.steer_input(client, thread_id, turn["id"],
+                                        {**control, "room_id": event["room_id"]}, control["body"], working_directory)
+                                    show_continuation(control)
                                     group_inputs.append((control, text))
                                 else:
                                     client.control("turn/interrupt", thread_id, turn["id"])
                                     group_stop = control
-                            except CodexError:
+                            except (OSError, ValueError, RuntimeError):
                                 group.settle(control, "rejected", "native_control_rejected")
-                        for control, text in group_inputs[:]:
-                            if saved_message(self.home, thread_id, "user", text):
-                                group.settle(control, "accepted")
-                                group_inputs.remove((control, text))
+                        self.checkpoint_group_steers(thread_id, group, group_inputs)
                     while not controls.empty():
                         source, verb, argument, target_thread, target_turn = (
                             controls.get_nowait()
@@ -1027,19 +1263,22 @@ class Bridge:
                                 )
                             if source.get("control_execution"):
                                 self.managed.commit_for_turn(client, thread_id, source, active_turn_id=turn["id"])
-                            if verb in {"/cancel", "/redirect"}:
+                            if verb == "/cancel":
                                 client.control("turn/interrupt", thread_id, turn["id"])
                                 if direct and source.get("execution_control"):
                                     self.execution_status(event, "stopping")
-                                if verb == "/redirect":
-                                    redirects.append(source)
                             elif verb == "/steer":
-                                client.control(
-                                    "turn/steer", thread_id, turn["id"], argument
-                                )
-                                if source.get("execution_control"):
+                                supplement = source.get("execution_control")
+                                origin_revoked.set()
+                                if supplement:
+                                    text = self.steer_input(client, thread_id, turn["id"], source, argument, working_directory)
+                                    show_continuation(source)
+                                    if not source.get("control_execution"):
+                                        direct_steers[source["event_id"]] = text
                                     self.journal.data["events"][source["event_id"]]["status"] = "completed"
                                     self.journal.save()
+                                else:
+                                    client.control("turn/steer", thread_id, turn["id"], argument)
                             else:
                                 request_id, _, answer = argument.partition(" ")
                                 request = pending_requests.get(request_id)
@@ -1051,6 +1290,7 @@ class Bridge:
                                 if method == "item/tool/requestUserInput":
                                     if verb != "/answer":
                                         raise ValueError("Use /answer REQUEST_ID text")
+                                    origin_revoked.set()
                                     questions = request["params"].get("questions", [])
                                     result = {
                                         "answers": {
@@ -1113,9 +1353,9 @@ class Bridge:
                                             "status": "approved" if approval_result == "accept" else "rejected",
                                         })
                             if source.get("control_execution"):
-                                self.managed.confirm_control(source, "native control accepted", retire=verb != "/redirect")
-                        except (ValueError, CodexError) as error:
-                            if verb == "/redirect" or (verb == "/steer" and source.get("execution_control")):
+                                self.managed.confirm_control(source, "native control accepted", retire=True)
+                        except (OSError, ValueError, RuntimeError) as error:
+                            if verb == "/steer" and source.get("execution_control"):
                                 # Completion can win the race with steering.
                                 # Keep the accepted supplement as a normal
                                 # follow-up in the same native thread.
@@ -1206,12 +1446,7 @@ class Bridge:
                                 }
                             )
                     if method == "item/completed":
-                        item = params.get("item", {})
-                        if (
-                            item.get("type") == "agentMessage"
-                            and item.get("phase") != "commentary"
-                        ):
-                            answers.append(item.get("text", ""))
+                        collect_answer(answers, params.get("item", {}), allow_empty=allow_empty_reply)
                     show_tools = (
                         not config.get("desired", {})
                         .get("channels", {})
@@ -1228,7 +1463,7 @@ class Bridge:
                                         error=item.get("error") or ((item.get("aggregatedOutput") or "")[:4096] if failed else None), exit_code=item.get("exitCode"))
                     if method in {"item/started", "item/completed"} and (show_tools or params.get("item", {}).get("type") in {"reasoning", "agentMessage"}):
                         try:
-                            tool_progress.update(method, params.get("item", {}))
+                            tool_progress.update(method, params.get("item", {}), received_ns=message.get("_agentteams_received_ns"))
                         except Exception as error:
                             trace_event("progress.delivery_failed", event_id=event["event_id"], error_type=type(error).__name__)
                     if (
@@ -1236,7 +1471,10 @@ class Bridge:
                         and params.get("turn", {}).get("id") == turn["id"]
                     ):
                         terminal = params["turn"]
-                        native_scope.require_admitted()
+                        # An interrupted tool can leave an unverified operation.
+                        # Report the operator's stop without replaying that tool.
+                        if not (terminal["status"] == "interrupted" and group_stop and task_identity):
+                            native_scope.require_admitted()
                         trace_event("inference.end", event_id=event["event_id"], status=terminal.get("status"), error=terminal.get("error"), layer="agent_turn")
                         if terminal["status"] == "completed":
                             presentation = native_scope.presentation()
@@ -1245,41 +1483,54 @@ class Bridge:
                                 self.journal.save()
                                 self.finish_task_delivery(client, event, record, native_scope, thread_id)
                                 return native_scope.reply()
-                            return (
-                                "\n".join(filter(None, answers))
-                                or "Codex completed the task."
-                            )
+                            answer = final_answer(answers, allow_empty=allow_empty_reply)
+                            if event.get("leader_intake"):
+                                from leader_room_input import leader_result
+                                answer = leader_result(answer)
+                            silent = not task_identity and answer.strip() in {"", "NO_REPLY"}
+                            return answer
                         if terminal["status"] == "interrupted":
                             record["stopped"] = True
-                            if redirects:
-                                combined = "继续原任务，保留已有工具结果，不要重复已完成的操作。\n" + event["body"]
-                                for source in redirects:
-                                    combined += "\n用户补充：" + source["body"]
-                                    self.journal.data["events"][source["event_id"]]["status"] = "completed"
-                                last = self.journal.data["events"][redirects[-1]["event_id"]]
-                                sources = [*event.get("session_source_event_ids", [event["event_id"]]), *[source["event_id"] for source in redirects]]
-                                last["event"] = {**last["event"], "control": False, "body": combined, "session_source_event_ids": list(dict.fromkeys(sources))}
-                                last["status"] = "queued"
+                            if group_stop and task_identity:
+                                record["task_stop_pending"] = True
+                                self.journal.save()
+                                if not self.report_interrupted_task(task_identity):
+                                    raise CodexError("Interrupted Task report could not be confirmed")
+                                record.pop("task_stop_pending", None)
+                                record["task_result_delivered"] = True
                                 self.journal.save()
                             return "Codex execution was cancelled."
                         error = terminal.get("error") or {}
-                        raise CodexError(error.get("message", "Codex turn failed"))
+                        info = error.get("codexErrorInfo")
+                        retry_failure = info.get("responseTooManyFailedAttempts") if isinstance(info, dict) else None
+                        raise CodexError(
+                            error.get("message", "Codex turn failed"),
+                            http_status=retry_failure.get("httpStatusCode") if retry_failure else None,
+                        )
                 client.control("turn/interrupt", thread_id, turn["id"])
                 raise InterruptedError("Worker is shutting down")
             finally:
+                self.checkpoint_direct_steers(thread_id, direct_steers)
                 state = (terminal or {}).get("status")
                 if group:
-                    for control, text in group_inputs:
-                        if saved_message(self.home, thread_id, "user", text):
-                            group.settle(control, "accepted")
-                        elif terminal:
+                    self.checkpoint_group_steers(thread_id, group, group_inputs)
+                    if terminal:
+                        for control, _ in group_inputs:
                             group.settle(control, "rejected", "run_ended")
                     if group_stop and terminal:
-                        group.settle(group_stop, "stopped" if state == "interrupted" else "rejected",
-                                     "" if state == "interrupted" else "run_ended")
+                        if record.get("task_stop_pending"):
+                            group.settle(group_stop, "rejected", "task_report_unconfirmed")
+                        else:
+                            group.settle(group_stop, "stopped" if state == "interrupted" else "rejected",
+                                         "" if state == "interrupted" else "run_ended")
                     group.close({"completed": "completed", "interrupted": "stopped"}.get(state, "failed"))
                 try:
-                    tool_progress.finish("quiet" if state == "completed" else "cancelled" if state == "interrupted" else "failed")
+                    if state == "completed" and not silent:
+                        flush_feedback()
+                    if feedback:
+                        feedback[1].cancel()
+                    tool_progress.finish("quiet" if state == "completed" else "cancelled" if state == "interrupted" else "failed",
+                                         silent=silent)
                 except Exception as error:
                     trace_event("progress.delivery_failed", event_id=event["event_id"], error_type=type(error).__name__)
                 self.room_turns.pop(event["room_id"], None)
@@ -1328,7 +1579,7 @@ class Bridge:
                        "CODEX_GATEWAY_KEY": config["desired"]["model"]["gatewayKey"],
                        CONTEXT_ENV: json.dumps({"role": _role(config), "sourceEvent": event["event_id"],
                                                 "sourceRoom": room, "sources": []})}
-        with Client(self.workspace, env=environment) as client:
+        with self.native_client(self.workspace, environment) as client:
             actual = client.open_thread(thread, self.workspace, model, instructions)
             if actual["id"] != thread:
                 raise RecoveryConflict("Late assignment resolved to a different Codex thread")
@@ -1364,20 +1615,41 @@ class Bridge:
         if event.get("shared_key") and getattr(self, "managed", None):
             return self.managed.message_turn(record)
         if "answer" not in record:
-            record.setdefault("outbox_before", snapshot_outbox(self.workspace))
+            attempts = record.get("turn_attempts", 0)
+            if attempts >= MAX_STANDALONE_ATTEMPTS:
+                record.update(answer="处理失败：多次尝试后仍未完成，已停止重试。", error="retry_limit", outputs=[])
+            else:
+                if "outbox_before" not in record:
+                    record["outbox_before"] = snapshot_outbox(self.workspace)
+                record["turn_attempts"] = attempts + 1
+                self.journal.save()
+                try:
+                    record["answer"] = self.run_turn(event, record)
+                except Exception as error:
+                    trace_event("turn.failed", event_id=event_id, error_type=type(error).__name__, error=str(error)[:4096])
+                    record["answer"] = f"Codex execution failed ({type(error).__name__}): {error}"
+                    record["error"] = type(error).__name__
             self.journal.save()
-            try:
-                answer = self.run_turn(event, record)
-            except Exception as error:
-                # Preserve the terminal error, so Matrix delivery retries do not
-                # execute the model/tool turn again.
-                trace_event("turn.failed", event_id=event_id, error_type=type(error).__name__, error=str(error)[:4096])
-                answer = f"Codex execution failed ({type(error).__name__}): {error}"
-                record["error"] = type(error).__name__
+        if record["answer"].strip() in {"", "NO_REPLY"}:
             self.persist_codex()
-            outputs = changed_outbox_files(self.workspace, record["outbox_before"])
-            sync_output_paths(self.name, self.workspace, outputs)
-            record.update(answer=answer, outputs=outputs, status="answer_ready")
+            record["status"] = "completed"
+            self.journal.save()
+            return
+        if "outputs" not in record:
+            try:
+                self.persist_codex()
+                outputs = changed_outbox_files(self.workspace, record["outbox_before"])
+                sync_output_paths(self.name, self.workspace, outputs)
+            except Exception as error:
+                attempts = record.get("result_staging_failures", 0) + 1
+                record["result_staging_failures"] = attempts
+                if attempts < MAX_STANDALONE_ATTEMPTS:
+                    self.journal.save()
+                    raise
+                record["answer"] = "处理失败：多次尝试后仍无法保存结果，已停止重试。"
+                record["error"] = type(error).__name__
+                outputs = []
+            record.update(outputs=outputs, status="answer_ready")
             self.journal.save()
         restore_output_paths(self.name, self.workspace, record["outputs"])
         if (event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {}).get("kind") == "assistant_digest":
@@ -1388,7 +1660,7 @@ class Bridge:
         source = source_agent_reply_user_id(event, self.agent_ids, self.user_id)
         content = {"msgtype": "m.text", "body": record["answer"],
                    "m.relates_to": {"m.in_reply_to": {"event_id": event_id}},
-                   "org.agentteams.run_id": run_id(event)}
+                   "org.agentteams.run_id": run_id(event), **continuation_reply(event, record)}
         if event.get("coordination_session"):
             content["org.agentteams.progress_only"] = True
         else:
@@ -1452,6 +1724,13 @@ class Bridge:
         if cp.get("delivery") != "pending":
             if execution["state"] != "active":
                 raise RecoveryConflict("Codex Task execution is not active")
+            if record.get("task_stop_pending"):
+                if not self.report_interrupted_task(identity):
+                    raise CodexError("Interrupted Task report could not be confirmed")
+                record.pop("task_stop_pending", None)
+                record["status"] = "completed"
+                self.journal.save()
+                return
             if record.get("status") == "running":
                 # The synchronous native turn has already returned or failed.
                 # Core releases only settled progress; uncertain tools remain
@@ -1515,6 +1794,8 @@ class Bridge:
                 self.stop.wait(2)
         if self.stop.is_set():
             return
+        if os.getenv("AGENTTEAMS_STORAGE_PREFIX"):
+            threading.Thread(target=self.watch_runtime_config, daemon=True).start()
         threading.Thread(target=self.poll, daemon=True).start()
         if self.managed or self.manager_receipts:
             while not self.stop.is_set() and not self.scan_ready.wait(0.5):
@@ -1576,6 +1857,8 @@ class Bridge:
             if replacement and event.get("coordination_session", "").startswith("coordination-task:"):
                 event_id, record = replacement
             considered.add(room)
+            if record.get("model_retry_at", 0) > time.time():
+                continue
             legacy = "outbox_before" in record and not record.get("room_workspace")
             if legacy and legacy_busy:
                 continue
@@ -1592,9 +1875,15 @@ class Bridge:
     def process_room(self, event_id, record):
         try:
             self.process(event_id, record)
+            record.pop("model_retry_at", None)
         except Exception as error:
             detail = error.stderr if isinstance(error, subprocess.CalledProcessError) and error.stderr else str(error)
             trace_event("delivery.failed", event_id=event_id, error_type=type(error).__name__, error=detail[:4096])
+            if isinstance(error, CodexError) and error.http_status == 429:
+                record["model_retry_at"] = time.time() + 30
+                self.journal.save()
+                trace_event("model.retry_deferred", event_id=event_id, http_status=429, retry_delay_seconds=30)
+                return
             print(f"[agentteams-codex] delivery pending: {type(error).__name__}", flush=True)
             self.stop.wait(2)
 
@@ -1606,7 +1895,8 @@ def main():
     if not bridge.managed:
         from agentteams_receipts import serve
         receipts = bridge.manager_receipts or Receipts(bridge.home.parent)
-        threading.Thread(target=serve, args=(receipts, "codex"), daemon=True).start()
+        threading.Thread(target=serve, args=(receipts, "codex"),
+                         kwargs={"wake": bridge.manager_receipt_wake}, daemon=True).start()
 
     class Health(BaseHTTPRequestHandler):
         def do_GET(self):
