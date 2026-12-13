@@ -1,5 +1,6 @@
 import hashlib
 import io
+import json
 from importlib.util import find_spec
 import os
 from pathlib import Path
@@ -517,6 +518,51 @@ class StateTests(unittest.TestCase):
                 bridge.steer_input(client, "thread", "turn", {"kind": "file"}, "data", Path("."))
         client.control.assert_not_called()
 
+    def test_image_steer_receipt_requires_complete_native_image_for_the_same_event(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            bridge = Bridge.__new__(Bridge)
+            bridge.home = Path(temporary)
+            bridge.persist_codex = Mock()
+            bridge.journal = Journal(bridge.home / "journal.json")
+            bridge.journal.data["events"]["$image"] = {"event": {"kind": "image"}}
+            thread = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            path = bridge.home / "sessions" / f"rollout-test-{thread}.jsonl"
+            path.parent.mkdir()
+            path.write_text(json.dumps({"type": "session_meta", "payload": {"id": thread}}) + "\n")
+            group = Mock()
+            text = "[Matrix $image]\ninspect this"
+            control = {"event_id": "$image", "kind": "image"}
+            pending = [(control, text)]
+            direct = {"$image": text}
+
+            def check():
+                bridge.checkpoint_group_steers(thread, group, pending)
+                bridge.checkpoint_direct_steers(thread, direct)
+
+            def row(prompt, role="user"):
+                return json.dumps({"type": "response_item", "payload": {"type": "message", "role": role,
+                                   "content": prompt}})
+
+            first = {"type": "input_text", "text": text}
+            parts = [first, {"type": "input_text", "text": '<image name=[Image #1] path="/tmp/a.png">'},
+                     {"type": "input_image", "image_url": "data:image/png;base64,YQ==", "detail": "auto"},
+                     {"type": "input_text", "text": "</image>"}]
+            with path.open("a") as out:
+                for invalid in [row([first]), row(parts, "developer"), row(parts).replace("$image", "$other"),
+                                row(parts[:-1]), row([first, first])]:
+                    out.write(invalid + "\n")
+                out.write(row(parts))
+                out.flush()
+                check()
+                group.settle.assert_not_called()
+                self.assertIn("$image", direct)
+                out.write("\n")
+            check()
+            check()
+            group.settle.assert_called_once_with(control, "accepted")
+            self.assertFalse(pending or direct)
+            self.assertTrue(bridge.journal.data["events"]["$image"]["input_checkpointed"])
+
     def test_image_steering_uses_native_input_without_interrupting(self):
         bridge = Bridge.__new__(Bridge)
         bridge.matrix = Mock()
@@ -552,7 +598,7 @@ class StateTests(unittest.TestCase):
             with patch.dict(os.environ, {"CODEX_GATEWAY_KEY": "synthetic"}), \
                     patch("agentteams_codex.bridge.responses_gateway", return_value="https://test.invalid/v1"), \
                     patch("agentteams_codex.bridge.SUPPLEMENT_FEEDBACK_POOL.submit") as submit, \
-                    patch("agentteams_codex.bridge.prepare", return_value=("model", "instructions")), patch("agentteams_codex.bridge.prepare_turn", return_value=({'role': 'worker', 'sources': [], 'sourceEvent': '$request'}, '', None)), patch("agentteams_codex.bridge.Client") as factory, patch("agentteams_codex.bridge.saved_message", side_effect=lambda _home, _thread, _role, text: "native-row" if "$supplement-0" in text else None):
+                    patch("agentteams_codex.bridge.prepare", return_value=("model", "instructions")), patch("agentteams_codex.bridge.prepare_turn", return_value=({'role': 'worker', 'sources': [], 'sourceEvent': '$request'}, '', None)), patch("agentteams_codex.bridge.Client") as factory, patch("agentteams_codex.bridge.saved_message", side_effect=lambda _home, _thread, _role, text, **kwargs: "native-row" if "$supplement-0" in text else None):
                 client = factory.return_value.__enter__.return_value
                 client.open_thread.return_value = {"id": "thread-1", "turns": []}
                 client.start.return_value = {"id": "turn-1"}
