@@ -671,7 +671,8 @@ class Bridge:
             return
         try:
             committed = [event_id for event_id, text in pending.items()
-                         if saved_message(self.home, thread_id, "user", text)]
+                         if saved_message(self.home, thread_id, "user", text,
+                                          image=self.journal.data["events"][event_id]["event"].get("kind") == "image")]
             if not committed:
                 return
             self.persist_codex(include_workspace=False)
@@ -687,7 +688,7 @@ class Bridge:
     def checkpoint_group_steers(self, thread_id, group, pending):
         try:
             committed = [(control, text) for control, text in pending
-                         if saved_message(self.home, thread_id, "user", text)]
+                         if saved_message(self.home, thread_id, "user", text, image=control.get("kind") == "image")]
             if not committed:
                 return
             self.persist_codex(include_workspace=False)

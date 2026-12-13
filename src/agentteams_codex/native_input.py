@@ -37,7 +37,7 @@ def rollout_digest(home, thread_id):
     return None
 
 
-def saved_message(home, thread_id, role, text):
+def saved_message(home, thread_id, role, text, *, image=False):
     path = rollout_path(home, thread_id)
     if path:
         with path.open("rb") as stream:
@@ -46,9 +46,24 @@ def saved_message(home, thread_id, role, text):
                     continue  # The native writer has not completed this row.
                 row = json.loads(line)
                 item = row.get("payload", {})
-                if (row.get("type") == "response_item" and item.get("type") == "message"
-                        and item.get("role") == role and item.get("content") == [{"type": "input_text", "text": text}]):
-                    return hashlib.sha256(line).hexdigest()
+                if (row.get("type") != "response_item" or item.get("type") != "message"
+                        or item.get("role") != role):
+                    continue
+                parts = item.get("content")
+                if not isinstance(parts, list) or parts[:1] != [{"type": "input_text", "text": text}]:
+                    continue
+                # A localImage is persisted as an image between two native tags.
+                # Text-only checkpoints must still match the entire input exactly.
+                if image:
+                    if not (len(parts) == 4 and all(isinstance(part, dict) for part in parts)
+                            and parts[1].get("type") == "input_text"
+                            and str(parts[1].get("text")).startswith("<image ")
+                            and parts[2].get("type") == "input_image" and parts[2].get("image_url")
+                            and parts[3] == {"type": "input_text", "text": "</image>"}):
+                        continue
+                elif len(parts) != 1:
+                    continue
+                return hashlib.sha256(line).hexdigest()
     return None
 
 
