@@ -69,9 +69,9 @@ def prepare_turn(plugin, role, event, call=None):
     return context, "\n\n".join(facts), Path(output) if output else None
 
 
-def task_response(arguments, context, plugin):
+def task_response(arguments, context, plugin, *, scope=None, barrier=None):
     from .admission import load, admit, publish_context, phase_complete
-    frame = load()
+    frame = load(scope)
     if frame:
         admit(frame)
     if arguments.get("action") == "plan" and context.get("planning") and not str(arguments.get("overview") or "").strip():
@@ -86,6 +86,8 @@ def task_response(arguments, context, plugin):
         outcome = {"result": {"ok": False, "error": "native_task_context_unavailable", "message": str(error), "effect": "none"},
                    "effect": "none", "phaseComplete": False}
     result = outcome.get("result", outcome)
+    if context.get("role") == "leader" and arguments.get("action") == "create":
+        context["taskCreationPending"] = not outcome.get("receiptId")
     if outcome.get("contextUpdate"):
         context.update(outcome["contextUpdate"])
     # A validated terminal receipt closes this phase. Keep only its identity
@@ -105,10 +107,10 @@ def task_response(arguments, context, plugin):
     if outcome.get("requiresInputCheckpoint"):
         context["inputRefreshPending"] = True
         from .input_barrier import checkpoint
-        checkpoint(outcome["refreshedInputs"], context)
+        checkpoint(outcome["refreshedInputs"], context, path=barrier)
         context["inputRefreshPending"] = False
-    publish_context(context)
-    phase_complete(outcome, context)
+    publish_context(context, scope)
+    phase_complete(outcome, context, scope)
     metadata = {key: outcome[key] for key in
                 ("refreshedInputs", "requiresInputCheckpoint", "phaseComplete", "receiptId") if key in outcome}
     metadata['effect'] = outcome.get('effect') or result.get('effect', 'unknown')
@@ -131,57 +133,74 @@ def delivery_context(plugin, role, room, middle):
     return "\n\n".join(result["facts"]), result["acknowledgements"]
 
 
+def dispatch(request, plugin, *, scope=None, barrier=None, context=None):
+    """The owning turn supplies scope and barrier outside the model's arguments."""
+    from .admission import load
+    method = request.get("method")
+    if method == "initialize":
+        return {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
+                "serverInfo": {"name": "teamharness-task", "version": "1"}}
+    if scope:
+        context = load(scope)["context"]
+    if not isinstance(context, dict) or not context.get("role"):
+        raise RuntimeError("Task context is unavailable; retry after runtime context is attached")
+    schema = common(plugin, "task_cli").schema(context["role"])
+    if context.get('planning'):
+        schema['description'] += " 规划时 overview 必填：简述任务目标、要求、验收标准、节点分工和最终产物。系统保存后先发概要、再派单。"
+        schema['inputSchema']['allOf'] = [{'if': {'properties': {'action': {'const': 'plan'}}, 'required': ['action']},
+                                         'then': {'required': ['overview']}}]
+    server = importlib.import_module('mcp.server')
+    coordination = any(context.get(key) for key in ('planning', 'review', 'completion'))
+    other_tools = [] if coordination else [tool for tool in server.list_tools()
+        if tool['name'] not in {'task', 'taskflow', 'filesync', 'projectflow'}]
+    if method == "tools/list":
+        result = {"tools": [{"name": "task", **schema}, *other_tools]}
+    elif method == "tools/call" and request.get("params", {}).get("name") == "task":
+        result = task_response(request["params"].get("arguments", {}), context, plugin, scope=scope, barrier=barrier)
+    elif method == 'tools/call' and request.get('params', {}).get('name') in {tool['name'] for tool in other_tools}:
+        name = request['params']['name']
+        arguments = request['params'].get('arguments', {})
+        if name == "message" and context.get("taskCreationPending"):
+            raise ValueError("Task registration is unconfirmed. Resolve the Task request or report the blocker. "
+                             "Do not dispatch through chat.")
+        if name == "artifact" and (outbox := context.get("artifactOutbox")):
+            result = server.call_tool(name, arguments, room_reply=(context["sourceRoom"], context["sourceEvent"]), outbox=Path(outbox))
+        elif name == "message" and context.get("leaderRoomInput"):
+            result = server.call_tool(name, arguments, room_reply=(context["sourceRoom"], context["sourceEvent"]))
+        else:
+            result = server.call_tool(name, arguments)
+    else:
+        raise ValueError("unsupported native Task request")
+    return result
+
+
+def respond(request, handler):
+    try:
+        return {"jsonrpc": "2.0", "id": request["id"], "result": handler(request)}
+    except (ValueError, KeyError, TypeError) as error:
+        return {"jsonrpc": "2.0", "id": request.get("id") if isinstance(request, dict) else None,
+                "error": {"code": -32602, "message": str(error)}}
+    except Exception as error:
+        # Keep a failed request separate from the stdio server lifetime.
+        # The next request reloads the runtime-owned context; no fallback
+        # identity, model call or tool operation is admitted here.
+        message = str(error) if isinstance(error, (RuntimeError, OSError)) else "Task request failed (" + type(error).__name__ + ")"
+        return {"jsonrpc": "2.0", "id": request.get("id") if isinstance(request, dict) else None,
+                "error": {"code": -32000, "message": message}}
+
+
 def main():
+    from .admission import ENV
     for line in sys.stdin:
-        request = None
         try:
             request = json.loads(line)
-            identity, method = request.get("id"), request.get("method")
-            if identity is None:
-                continue
-            if method == "initialize":
-                result = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
-                          "serverInfo": {"name": "teamharness-task", "version": "1"}}
-            else:
-                plugin = Path(os.environ["AGENTTEAMS_PLUGIN_DIR"])
-                from .admission import load
-                frame = load() if not os.getenv(CONTEXT_ENV) else None
-                context = json.loads(os.environ[CONTEXT_ENV]) if os.getenv(CONTEXT_ENV) else (frame or {}).get("context")
-                if not isinstance(context, dict) or not context.get("role"):
-                    raise RuntimeError("Task context is unavailable; retry after runtime context is attached")
-                schema = common(plugin, "task_cli").schema(context["role"])
-                if context.get('planning'):
-                    schema['description'] += " 规划时 overview 必填：简述任务目标、要求、验收标准、节点分工和最终产物。系统保存后先发概要、再派单。"
-                    schema['inputSchema']['allOf'] = [{'if': {'properties': {'action': {'const': 'plan'}}, 'required': ['action']},
-                                                     'then': {'required': ['overview']}}]
-                server = importlib.import_module('mcp.server')
-                coordination = any(context.get(key) for key in ('planning', 'review', 'completion'))
-                other_tools = [] if coordination else [tool for tool in server.list_tools()
-                    if tool['name'] not in {'task', 'taskflow', 'filesync', 'projectflow'}]
-                if method == "tools/list":
-                    result = {"tools": [{"name": "task", **schema}, *other_tools]}
-                elif method == "tools/call" and request.get("params", {}).get("name") == "task":
-                    result = task_response(request["params"].get("arguments", {}), context, plugin)
-                elif method == 'tools/call' and request.get('params', {}).get('name') in {tool['name'] for tool in other_tools}:
-                    name = request['params']['name']
-                    arguments = request['params'].get('arguments', {})
-                    if name == "message" and context.get("leaderRoomInput"):
-                        result = server.call_tool(name, arguments, room_reply=(context["sourceRoom"], context["sourceEvent"]))
-                    else:
-                        result = server.call_tool(name, arguments)
-                else:
-                    raise ValueError("unsupported native Task request")
-            response = {"jsonrpc": "2.0", "id": identity, "result": result}
-        except (ValueError, KeyError, TypeError) as error:
-            response = {"jsonrpc": "2.0", "id": request.get("id") if isinstance(request, dict) else None,
-                        "error": {"code": -32602, "message": str(error)}}
-        except Exception as error:
-            # Keep a failed request separate from the stdio server lifetime.
-            # The next request reloads the runtime-owned context; no fallback
-            # identity, model call or tool operation is admitted here.
-            message = str(error) if isinstance(error, (RuntimeError, OSError)) else "Task request failed (" + type(error).__name__ + ")"
-            response = {"jsonrpc": "2.0", "id": request.get("id") if isinstance(request, dict) else None,
-                        "error": {"code": -32000, "message": message}}
+        except ValueError:
+            request = {}
+        if request.get("id") is None:
+            continue
+        response = respond(request, lambda req: dispatch(
+            req, Path(os.environ["AGENTTEAMS_PLUGIN_DIR"]), scope=os.getenv(ENV),
+            context=json.loads(os.getenv(CONTEXT_ENV, "null"))))
         print(json.dumps(response, ensure_ascii=False), flush=True)
 
 

@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory() as temporary:
         AGENTTEAMS_WORKER_MATRIX_TOKEN='fixture', AGENTTEAMS_WORKER_GATEWAY_KEY='fixture',
         AGENTTEAMS_MATRIX_DOMAIN='test', AGENTTEAMS_STORAGE_PREFIX=str(root / 'storage'))
     os.environ.update(CODEX_HOME=str(home), CODEX_GATEWAY_KEY='local-test-only', CODEX_SANDBOX_MODE='danger-full-access')
-    (home / 'config.toml').write_text(f'model = "test-model"\nmodel_provider = "local"\n[model_providers.local]\nname = "fixture"\nbase_url = "http://127.0.0.1:{server.server_port}"\nenv_key = "CODEX_GATEWAY_KEY"\nwire_api = "responses"\n')
+    (home / 'config.toml').write_text(f'model = "test-model"\nmodel_provider = "agentteams"\n[model_providers.agentteams]\nname = "fixture"\nbase_url = "http://127.0.0.1:{server.server_port}"\nenv_key = "CODEX_GATEWAY_KEY"\nwire_api = "responses"\n')
     bridge = Bridge.__new__(Bridge)
     bridge.name, bridge.user_id = 'agent', '@agent:test'
     bridge.home, bridge.workspace = home, workspace

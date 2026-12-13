@@ -25,7 +25,8 @@ class CodexError(RuntimeError):
 
 
 class Client:
-    def __init__(self, workspace: Path, *, command=None, env=None, timeout=60, trace_context=None, config_args=(), workspace_prompt=None):
+    def __init__(self, workspace: Path, *, command=None, env=None, timeout=60, trace_context=None, config_args=(),
+                 workspace_prompt=None, bailian_summaries=False):
         self.approval_policy = (os.environ if env is None else env).get('CODEX_APPROVAL_POLICY', 'never')
         self.trace_context = {key: value for key, value in (trace_context or {}).items()
                               if key in {"traceparent", "tracestate"} and isinstance(value, str)}
@@ -59,7 +60,7 @@ class Client:
         self.sequence = 0
         self.timeout = timeout
         self.write_lock = threading.Lock()
-        threading.Thread(target=self._read, daemon=True).start()
+        threading.Thread(target=self._read, args=(bailian_summaries,), daemon=True).start()
         self.stderr_reader = threading.Thread(target=self._read_stderr, daemon=True)
         self.stderr_reader.start()
         try:
@@ -84,12 +85,31 @@ class Client:
         for line in self.proc.stderr:
             trace_event("runtime.stderr", component="codex.app-server", detail=line.rstrip()[:4096])
 
-    def _read(self):
+    def _read(self, bailian_summaries=False):
+        summary_sources = {}
         try:
             for line in self.proc.stdout:
                 received_ns = time.monotonic_ns()
                 message = json.loads(line)
-                if message.get("method") in {"item/started", "item/completed"}:
+                method = message.get("method")
+                if method == "item/reasoning/textDelta" or (bailian_summaries and method == "item/reasoning/summaryTextDelta"):
+                    params = message.get("params") or {}
+                    if not isinstance(params.get("delta"), str) or not params["delta"]:
+                        continue
+                    if bailian_summaries:
+                        # Some gateways mirror the same summary on both channels.
+                        key = (params.get("threadId"), params.get("turnId"), params.get("itemId"))
+                        index = params.get("contentIndex" if method == "item/reasoning/textDelta" else "summaryIndex")
+                        if not isinstance(index, int) or index < 0 or summary_sources.setdefault(key, method) != method:
+                            continue
+                        if method == "item/reasoning/textDelta":
+                            message["method"] = "item/reasoning/summaryTextDelta"
+                            params["summaryIndex"] = params.pop("contentIndex")
+                    else:
+                        # For other providers only timing and routing may leave the reader.
+                        message["params"] = {key: params.get(key) for key in ("threadId", "turnId", "itemId")}
+                if method in {"item/started", "item/completed", "item/reasoning/textDelta",
+                              "item/reasoning/summaryTextDelta", "item/agentMessage/delta"}:
                     message["_agentteams_received_ns"] = received_ns
                 self.messages.put(message)
         except (ValueError, OSError) as error:

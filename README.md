@@ -76,6 +76,8 @@ A managed Worker uses its Worker-scoped model, gateway URL and credential bindin
 
 In gateway mode, the generated Codex configuration disables native web search (`web_search = "disabled"`) so Responses gateways that do not implement that tool can accept turns. ChatGPT-account mode keeps Codex's default web-search behavior.
 
+For [Bailian Responses](https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-responses), set `AGENTTEAMS_BAILIAN_SUMMARY_ROUTES` at deployment to space-separated `base_url#model` entries such as `https://gateway.example/v1#qwen3.8-max`. Only include fixed routes where `response.reasoning_text.delta` carries the provider's displayable summary. Remove the entry before reassigning a route to a different provider. Other routes use these events for timing only. Native summary events remain supported.
+
 For a trusted developer-only ChatGPT-account test, set `CODEX_AUTH_MODE=chatgpt` and mount a credentials file at `CODEX_AUTH_FILE`. The entrypoint copies it to the private Codex state directory; snapshots exclude it. Model catalog entries do not establish account entitlement: a completed inference turn does.
 
 ## Current limits

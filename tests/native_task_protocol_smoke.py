@@ -15,12 +15,14 @@ import gzip
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from agentteams_codex.admission import Scope
+from agentteams_codex.agent_tools import AgentTools
 from agentteams_codex.client import Client, CodexError
 from agentteams_codex.config import prepare
-from agentteams_codex.task_protocol import CONTEXT_ENV, prepare_turn, common
+from agentteams_codex.task_protocol import prepare_turn, common
 from agentteams_codex.task_protocol import native_task_metadata
 from agentteams_codex.native_telemetry import trace_attributes
-from agentteams_codex.input_barrier import InputBarrier, ENV as BARRIER_ENV
+from agentteams_codex.input_barrier import InputBarrier
 from agentteams_codex.native_input import saved_input, rollout_path, checkpoint_rows_present
 from agentteams_codex.mcp_approvals import automatic_response
 
@@ -118,19 +120,22 @@ def main():
         context, fact, _ = prepare_turn(plugin, 'manager', event)
         Model.original_ref = context['sources'][0]['inputId']
         Model.related_ref = common(plugin, 'task_receipt').input_reference('!own:test', '$late-native')
-        model, instructions = prepare(config, home, workspace, plugin, trace_attributes=trace_attributes(config,event,context))
+        model, instructions = prepare(config, home, workspace, plugin, agent_tools=True, trace_attributes=trace_attributes(config,event,context))
         if APPROVAL:
             native_config = home / 'config.toml'
             native_config.write_text(native_config.read_text().replace(
                 'default_tools_approval_mode = "approve"', 'default_tools_approval_mode = "prompt"'))
+        os.environ['PATH'] = str(binary) + os.pathsep + os.environ['PATH']
+        agent_tools = AgentTools(plugin)
+        scope = Scope(home, plugin, context)
         env = {**os.environ, 'HOME': str(root), 'CODEX_HOME': str(home), 'CODEX_GATEWAY_KEY': 'own-fixture',
-               'PATH': str(binary) + os.pathsep + os.environ['PATH'],
-               'AGENTTEAMS_PLUGIN_DIR': str(plugin), CONTEXT_ENV: json.dumps(context),
+               'AGENTTEAMS_PLUGIN_DIR': str(plugin),
                'NO_PROXY': '127.0.0.1,localhost', 'no_proxy': '127.0.0.1,localhost'}
         env.pop('HTTP_PROXY', None)
         env.pop('HTTPS_PROXY', None)
         try:
-            with InputBarrier() as barrier, Client(workspace, command=json.loads(os.environ['CODEX_NATIVE_COMMAND']), env={**env, BARRIER_ENV: barrier.path},
+            with InputBarrier() as barrier, agent_tools.bind(scope, barrier, config, "") as args, Client(
+                        workspace, command=json.loads(os.environ['CODEX_NATIVE_COMMAND']), env=env, config_args=args,
                         trace_context={'traceparent': '00-123456789012345678901234567890ab-12345678901234ab-01'}) as client:
                 thread = client.open_thread(None, workspace, model, instructions + '\n' + fact)['id']
                 turn = client.start(thread, 'Use your task tool to register the own fixture request.')
@@ -195,9 +200,9 @@ def main():
                 assert checkpoint_rows_present(home, thread, frames[0]['rows'])
                 assert frames[0]['sourceEvent'] == '$own-native'
                 assert all('body' not in source for source in frames[0]['sources'])
-                prepare(config, home, workspace, plugin, trace_attributes=trace_attributes(config, event, context))
-                with Client(workspace, command=json.loads(os.environ['CODEX_NATIVE_COMMAND']),
-                            env={**env, CONTEXT_ENV: json.dumps(context)},
+                prepare(config, home, workspace, plugin, agent_tools=True, trace_attributes=trace_attributes(config, event, context))
+                with InputBarrier() as resumed_barrier, agent_tools.bind(scope, resumed_barrier, config, "") as args, Client(
+                            workspace, command=json.loads(os.environ['CODEX_NATIVE_COMMAND']), env=env, config_args=args,
                             trace_context={'traceparent': '00-123456789012345678901234567890ab-12345678901234ab-01'}) as resumed:
                     assert resumed.open_thread(thread, workspace, model, instructions)['id'] == thread
                     probe = resumed.start(thread, 'Verify your restored native context without registering another task.')
@@ -210,11 +215,19 @@ def main():
                     Model.compacting = True
                     resumed.request('thread/compact/start', {'threadId': thread})
                     compact_deadline = time.monotonic() + 30
+                    compact_id = None
+                    compacted = False
                     while True:
                         assert time.monotonic() < compact_deadline, 'Native compaction did not complete'
                         message = resumed.next_event(30)
+                        if message.get('method') == 'turn/started':
+                            compact_id = message['params']['turn']['id']
                         if (message.get('method') == 'thread/compacted'
                                 or message.get('method') == 'item/completed' and message.get('params', {}).get('item', {}).get('type') == 'contextCompaction'):
+                            compacted = True
+                        if (message.get('method') == 'turn/completed' and compact_id
+                                and message['params']['turn']['id'] == compact_id):
+                            assert compacted and message['params']['turn']['status'] == 'completed'
                             break
                     Model.compacting = False
                     post_compact = resumed.start(thread, 'Verify context after native compaction; do not call tools.')
@@ -279,6 +292,7 @@ def main():
                               'durableInputRefreshBeforeModel': bool(checkpoints), 'nativeOtlpSpans': len(spans), 'nativeSpanNames': sorted({span['name'] for span in spans}),
                               'productionModelOrTaskCalls': False, 'productionNativePrivateStateRead': False, 'syntheticNativeUserRowsVerified': bool(checkpoints)}))
         finally:
+            agent_tools.close()
             server.shutdown()
             collector.shutdown()
 

@@ -10,7 +10,7 @@ from urllib.error import HTTPError
 
 from agentteams_receipts import Receipts
 from leader_room_input import leader_room_input
-from matrix_channel import matrix_transaction_id
+from matrix_channel import matrix_transaction_id, outbox_transaction_key
 from matrix_bridge import (changed_outbox_files, reply_mention_user_ids, snapshot_outbox,
                            source_agent_reply_user_id, workspace_output_path)
 from task_coordination import NotificationUnavailable, requires_room_history
@@ -25,6 +25,17 @@ from worker_matrix_state import WorkerMatrix, dispatch_input, matrix_event_key
 from .admission import NativeAdmissionBlocked
 from .native_input import commit_source, rollout_digest, rollout_path
 from .task_protocol import InactiveTaskPhase
+
+
+def turn_slot(event):
+    # Recovered tasks and their notifications resume the same room conversation.
+    if ManagedMatrix.room_conversation(event):
+        return event["room_id"]
+    return event.get("coordination_session") or event["event_id"]
+
+
+def session_workspace(root, event):
+    return root / ".rooms" / hashlib.sha256(turn_slot(event).encode()).hexdigest()
 
 
 class ManagedMatrix:
@@ -293,12 +304,46 @@ class ManagedMatrix:
             results = []
             for call, path in zip(calls, files):
                 check_room()
-                sent = client.send_file(room, path, event_id, f"{event_id}:file:{call['id']}",
+                key = outbox_transaction_key(room, event_id, call["id"], call["arguments"]["sha256"])
+                sent = client.send_file(room, path, event_id, key,
                                         [source] if source else [], bool(source), before_send=check_room)
                 if not isinstance(sent, str) or not sent.startswith("$") or len(sent) == 1:
                     raise RecoveryConflict("Matrix media delivery requires verification")
                 results.append({"id": call["id"], "content": {**call["arguments"], "event_id": sent}})
             return self.matrix.message_finish_tools(identity, operation, results, deliver_result=True)
+
+    @staticmethod
+    def room_conversation(event):
+        # Verified task phases share the room conversation. Background runs
+        # (including assistant digests) keep their own protocol session.
+        meta = (event.get("_task_protocol_meta") or {}).get("teamharness_coordination") or {}
+        return (bool(event.get("recovery")) or
+                not (event.get("coordination_session") or event.get("_task_protocol_meta")) or
+                meta.get("kind") in {"handoff", "task_assigned", "task_submitted", "main_task_ready"})
+
+    def room_thread(self, event, view):
+        if not self.room_conversation(event):
+            return None
+        data = self.bridge.journal.data
+        binding = data.get("room_threads", {}).get(event["room_id"])
+        if not binding or binding["owner"] != self.bridge.user_id or binding["config"] != view["config_generation"]:
+            return None
+        previous = data["events"].get(binding["event_id"])
+        if not previous or previous["status"] != "completed" or previous["event"]["room_id"] != event["room_id"]:
+            return None
+        thread = previous.get("thread_id")
+        if binding["digest"] and rollout_digest(self.bridge.home, thread) == binding["digest"]:
+            return thread
+
+    def remember_room_thread(self, record, view):
+        event = record["event"]
+        if not self.room_conversation(event) or record.get("stopped"):
+            return
+        digest = rollout_digest(self.bridge.home, record.get("thread_id"))
+        if digest:
+            self.bridge.journal.data.setdefault("room_threads", {})[event["room_id"]] = {
+                "owner": self.bridge.user_id, "config": view["config_generation"],
+                "event_id": event["event_id"], "digest": digest}
 
     def task_room_session(self, room):
         # Only locally claimed Task assignments bind a room to a Worker thread.
@@ -343,18 +388,24 @@ class ManagedMatrix:
                 ref = None
             current = {**event, "message_execution": identity, "thread_id": ref,
                        "checkpoint_digest": claim["checkpoint_digest"], "config_generation": view["config_generation"]}
+            # Execution recovery takes precedence. A new message can continue
+            # the last settled conversation without reusing its execution.
+            fresh = not view.get("cache") and not claim["execution"].get("checkpoint")
+            if fresh:
+                current["thread_id"] = self.room_thread(event, view)
+                current["room_continuation"] = bool(current["thread_id"])
             if not event.get("coordination_session") and not event.get("_task_protocol_meta"):
                 session = self.task_room_session(event["room_id"])
                 if session:
                     task_ref, current["room_workdir"] = session
-                    if ref is None and not claim["execution"].get("checkpoint"):
+                    if fresh and event["room_id"] not in self.bridge.journal.data.get("room_threads", {}):
                         current["thread_id"] = task_ref
             if (current["thread_id"] is None and current["room_id"] not in getattr(self, "degraded_history_rooms", ())
                     and requires_room_history(claim["input"], self.bridge.user_id)):
                 history = raw_room_history(self.bridge.matrix, matrix, self.bridge.user_id, event["room_id"],
                                            event["event_id"], self.event)
                 if history:
-                    current["body"] += "\nEarlier Matrix messages:\n" + json.dumps(history, ensure_ascii=False)
+                    current["room_history"] = history
             if claim["execution"].get("checkpoint"):
                 current["body"] += "\n" + claim["resume_text"]
             matrix.message_current(identity)
@@ -363,7 +414,7 @@ class ManagedMatrix:
                 record["room_workspace"] = True
             workspace = root
             if record.get("room_workspace"):
-                workspace = current.get("room_workdir") or root / ".rooms" / hashlib.sha256(event["room_id"].encode()).hexdigest()
+                workspace = current.get("room_workdir") or session_workspace(root, event)
                 workspace.mkdir(parents=True, exist_ok=True)
                 current["message_workspace"] = workspace
             if "outbox_before" not in record:
@@ -384,7 +435,7 @@ class ManagedMatrix:
                 self.bridge.journal.save()
                 return
             else:
-                self.bridge.persist_codex()
+                self.bridge.persist_codex(workspace=workspace if workspace.is_relative_to(root) else None)
                 if record.get("stopped"):
                     matrix.message_cancel(identity)
                     record["status"] = "completed"
@@ -397,6 +448,7 @@ class ManagedMatrix:
                     record["status"] = "completed"
                     self.bridge.journal.save()
                     return
+                self.remember_room_thread(record, view)
                 if answer.strip() in {"", "NO_REPLY"}:
                     claim = matrix.message_save_reply(identity, "NO_REPLY")
                 else:
