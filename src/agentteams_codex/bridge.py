@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import yaml
 
 from .agent_tools import AgentTools
-from .client import Client, CodexError, collect_answer, completed_answer, final_answer
+from .client import Client, CodexError, RequestRejected, collect_answer, completed_answer, final_answer
 from .native_input import rollout_digest, checkpoint_rows_present, saved_message
 from .input_barrier import InputBarrier, ENV as BARRIER_ENV
 from .admission import Scope as NativeScope, ENV as SCOPE_ENV, COMMAND_ENV as ADMISSION_COMMAND_ENV, locked
@@ -798,12 +798,8 @@ class Bridge:
                 return control["action"] == "stop"
             if active["event"]["sender"] not in {event["sender"], self.user_id} or not self.direct_member(event):
                 return True
-            # Persist the supplementary event before steering: the poller
-            # and native turn run on separate threads, and either may win.
-            if control["action"] == "steer":
-                if not body.strip():
-                    return True
-                self.journal.ingest([{**event, "control": True}], self.journal.data["cursor"])
+            if control["action"] == "steer" and not body.strip():
+                return True
             verb = "/steer" if control["action"] == "steer" else "/cancel"
             argument = body
         if verb not in {"/cancel", "/steer", "/approve", "/reject", "/answer"}:
@@ -821,20 +817,31 @@ class Bridge:
                 "control",
             )
         else:
-            if event.get("control_execution"):
-                event["awaiting_native_control"] = True
-            active["controls"].put(
-                (
-                    event,
-                    verb,
-                    argument.strip(),
-                    active.get("thread_id"),
-                    active.get("turn_id"),
-                )
-            )
-            if control and verb == "/steer":
+            supplement = control and verb == "/steer"
+            with self.journal.lock if supplement else nullcontext():
+                if supplement:
+                    # Admission and closing the turn share the same boundary.
+                    if self.room_turns.get(event["room_id"]) is not active:
+                        return False
+                    self.journal.ingest([{**event, "control": True}], self.journal.data["cursor"])
+                if event.get("control_execution"):
+                    event["awaiting_native_control"] = True
+                active["controls"].put((event, verb, argument.strip(), active.get("thread_id"), active.get("turn_id")))
+            if supplement:
                 self.acknowledge_inbox_input(event)
         return True
+
+    def queue_supplement(self, source):
+        pending = self.journal.data["events"][source["event_id"]]
+        if pending["status"] == "completed" or not pending["event"].get("control"):
+            return
+        event = dict(pending["event"], control=False)
+        event.pop("execution_control", None)
+        event.pop("control_execution", None)
+        pending.update(event=event, status="queued")
+        self.journal.save()
+        if source.get("control_execution"):
+            self.managed.confirm_control(source, "no native action", retire=False)
 
     def direct_member(self, event):
         if is_assistant_digest(event) or event["sender"] in self.agent_ids or self.rooms.get(event["room_id"]) != "personal":
@@ -1071,10 +1078,13 @@ class Bridge:
         kind = event.get("kind", "text")
         options = {}
         if kind in {"image", "file"}:
-            text, attachment = materialize_attachment(
-                event, self.matrix, workspace,
-                int(os.getenv("AGENTTEAMS_MATRIX_ATTACHMENT_MAX_BYTES", str(25 * 1024 * 1024))),
-            )
+            try:
+                text, attachment = materialize_attachment(
+                    event, self.matrix, workspace,
+                    int(os.getenv("AGENTTEAMS_MATRIX_ATTACHMENT_MAX_BYTES", str(25 * 1024 * 1024))),
+                )
+            except (OSError, ValueError, RuntimeError) as error:
+                raise RequestRejected("Could not prepare steer attachment") from error
             if kind == "image":
                 options["image"] = attachment
         text = supplement_text(event["event_id"], text)
@@ -1419,22 +1429,24 @@ class Bridge:
                                     origin_revoked.set()
                                     text = self.steer_input(client, thread_id, turn["id"],
                                         {**control, "room_id": event["room_id"]}, control["body"], working_directory)
-                                    show_continuation(control)
                                     group_inputs.append((control, text))
+                                    show_continuation(control)
                                 else:
                                     client.control("turn/interrupt", thread_id, turn["id"])
                                     group_stop = control
-                            except (OSError, ValueError, RuntimeError):
-                                group.settle(control, "rejected", "native_control_rejected")
+                            except (OSError, ValueError, RuntimeError) as error:
+                                unconsumed = control["action"] == "steer" and isinstance(error, RequestRejected)
+                                group.settle(control, "rejected", "run_ending" if unconsumed else "native_control_rejected")
                         self.checkpoint_group_steers(thread_id, group, group_inputs)
                     while not controls.empty():
                         source, verb, argument, target_thread, target_turn = (
                             controls.get_nowait()
                         )
                         pending = None
+                        attempted = False
                         if verb == "/steer" and source.get("execution_control"):
                             pending = self.journal.data["events"][source["event_id"]]
-                            if pending["status"] == "completed":
+                            if pending["status"] == "completed" or not pending["event"].get("control"):
                                 continue
                         try:
                             if (target_thread, target_turn) != (thread_id, turn["id"]):
@@ -1451,11 +1463,12 @@ class Bridge:
                             elif verb == "/steer":
                                 origin_revoked.set()
                                 if pending is not None:
+                                    attempted = True
                                     text = self.steer_input(client, thread_id, turn["id"], source, argument, working_directory)
+                                    pending["status"] = "completed"
                                     show_continuation(source)
                                     if not source.get("control_execution"):
                                         direct_steers[source["event_id"]] = text
-                                    pending["status"] = "completed"
                                     self.journal.save()
                                 else:
                                     client.control("turn/steer", thread_id, turn["id"], argument)
@@ -1541,10 +1554,9 @@ class Bridge:
                                     trace_event("supplement.confirmation_failed", event_id=source["event_id"],
                                                 error_type=type(error).__name__)
                                     continue
-                                # The turn may have ended before it could accept the supplement.
-                                pending["event"]["control"] = False
-                                pending["status"] = "queued"
-                                self.journal.save()
+                                if not attempted or isinstance(error, RequestRejected):
+                                    self.queue_supplement(source)
+                                    continue
                             self.reply(source, str(error), "control")
                     text_wait = 1
                     try:
@@ -1732,7 +1744,13 @@ class Bridge:
                                          silent=silent, answer=leader_answer)
                 except Exception as error:
                     trace_event("progress.delivery_failed", event_id=event["event_id"], error_type=type(error).__name__)
-                self.room_turns.pop(slot, None)
+                with self.journal.lock:
+                    self.room_turns.pop(slot, None)
+                # The poller can admit a supplement while next_event returns turn/completed.
+                while not controls.empty():
+                    source, verb, *_ = controls.get_nowait()
+                    if verb == "/steer" and source.get("execution_control"):
+                        self.queue_supplement(source)
                 for request_id, request in list(pending_requests.items()):
                     if request.get("_confirmation_id"):
                         self.question_receipt(event, request, "expired" if deadline is not None and time.monotonic() >= deadline else "cancelled")

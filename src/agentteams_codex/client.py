@@ -24,6 +24,10 @@ class CodexError(RuntimeError):
         self.http_status = http_status
 
 
+class RequestRejected(CodexError):
+    """The request failed before dispatch or was explicitly rejected by the server."""
+
+
 class Client:
     def __init__(self, workspace: Path, *, command=None, env=None, timeout=60, trace_context=None, config_args=(),
                  workspace_prompt=None, bailian_summaries=False):
@@ -145,7 +149,7 @@ class Client:
             message = self._receive(deadline - time.monotonic())
             if message.get("id") == request_id and "method" not in message:
                 if "error" in message:
-                    raise CodexError(
+                    raise RequestRejected(
                         f"{method}: {message['error'].get('message', 'RPC error')}"
                     )
                 return message.get("result", {})

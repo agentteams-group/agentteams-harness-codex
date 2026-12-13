@@ -27,7 +27,7 @@ from agentteams_codex.bridge import (
     restore_codex,
     actionable_events,
 )
-from agentteams_codex.client import CodexError
+from agentteams_codex.client import CodexError, RequestRejected
 
 
 class StateTests(unittest.TestCase):
@@ -436,7 +436,16 @@ class StateTests(unittest.TestCase):
         self.assertEqual(pending["status"], "completed")
         self.assertTrue(pending["event"]["control"])
 
-    def run_supplement_with_error(self, *, accepted):
+    def test_managed_rejection_releases_input_for_normal_delivery(self):
+        self.run_supplement_with_error(accepted=False, managed=True)
+
+    def test_supplement_arriving_during_completion_is_queued_once(self):
+        self.run_supplement_with_error(accepted=False, managed=True, late=True)
+
+    def test_steer_timeout_is_not_evidence_for_replay(self):
+        self.run_supplement_with_error(accepted=False, managed=True, timeout=True)
+
+    def run_supplement_with_error(self, *, accepted, managed=False, late=False, timeout=False):
         with tempfile.TemporaryDirectory() as temporary:
             bridge = Bridge.__new__(Bridge)
             bridge.agent_ids = set()
@@ -454,13 +463,17 @@ class StateTests(unittest.TestCase):
             event = {"event_id": "$original", "room_id": "!dm", "sender": "@human:test", "body": "original", "kind": "text"}
             supplement = {**event, "event_id": "$supplement", "body": "additional input", "control": True,
                           "execution_control": {"action": "steer"}}
-            if accepted:
+            if accepted or managed:
                 bridge.managed = Mock()
-                bridge.managed.confirm_control.side_effect = OSError("confirmation unavailable")
+                if accepted:
+                    bridge.managed.confirm_control.side_effect = OSError("confirmation unavailable")
                 supplement["control_execution"] = ("identity", "operation")
+                supplement["shared_key"] = "retained-input"
             bridge.journal.ingest([event, supplement], "cursor")
             controls = queue.Queue()
-            controls.put((supplement, "/steer", "additional input", "thread-1", "turn-1"))
+            incoming = (supplement, "/steer", "additional input", "thread-1", "turn-1")
+            if not late:
+                controls.put(incoming)
             bridge.room_turns = {"!dm": {"event": event, "thread_id": "thread-1", "turn_id": "turn-1",
                                         "controls": controls, "pending_requests": {}}}
             with patch("agentteams_codex.bridge.prepare", return_value=("model", "instructions")), patch("agentteams_codex.bridge.prepare_turn", return_value=({'role': 'worker', 'sources': [], 'sourceEvent': '$request'}, '', None)), patch("agentteams_codex.bridge.Client") as factory:
@@ -468,13 +481,41 @@ class StateTests(unittest.TestCase):
                 client.open_thread.return_value = {"id": "thread-1", "turns": []}
                 client.start.return_value = {"id": "turn-1"}
                 if not accepted:
-                    client.control.side_effect = CodexError("turn already completed")
+                    client.control.side_effect = TimeoutError() if timeout else RequestRejected("turn already completed")
+                if late:
+                    def finish(timeout):
+                        controls.put(incoming)
+                        controls.put(incoming)
+                        return client.next_event.return_value
+                    client.next_event.side_effect = finish
                 client.next_event.return_value = {"method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "completed"}}}
                 bridge.run_turn(event, bridge.journal.data["events"]["$original"])
-            client.control.assert_called_once()
+            self.assertEqual(client.control.call_count, 0 if late else 1)
+            pending = Journal(bridge.journal.path).data["events"]["$supplement"]
             if accepted:
                 bridge.managed.confirm_control.assert_called_once()
-            return Journal(bridge.journal.path).data["events"]["$supplement"]
+            elif timeout:
+                bridge.managed.confirm_control.assert_not_called()
+                self.assertTrue(pending["event"]["control"])
+            else:
+                bridge.reply.assert_not_called()
+                if managed:
+                    bridge.managed.confirm_control.assert_called_once_with(supplement, "no native action", retire=False)
+                    self.assertEqual(pending["status"], "queued")
+                    self.assertFalse(pending["event"].get("control"))
+                    self.assertNotIn("execution_control", pending["event"])
+                    bridge.process("$supplement", pending)
+                    bridge.managed.message_turn.assert_called_once_with(pending)
+            return pending
+
+    def test_attachment_failure_before_steer_is_safe_to_queue(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge.matrix = Mock()
+        client = Mock()
+        with patch("agentteams_codex.bridge.materialize_attachment", side_effect=OSError("unavailable")):
+            with self.assertRaises(RequestRejected):
+                bridge.steer_input(client, "thread", "turn", {"kind": "file"}, "data", Path("."))
+        client.control.assert_not_called()
 
     def test_image_steering_uses_native_input_without_interrupting(self):
         bridge = Bridge.__new__(Bridge)
@@ -542,7 +583,11 @@ class StateTests(unittest.TestCase):
     def test_task_room_stop_reports_blocked_after_the_native_turn_is_interrupted(self):
         self.exercise_advertised_controls(task={"task_id": "exec-1", "team_id": "team", "generation": 2})
 
-    def exercise_advertised_controls(self, task=None):
+    @unittest.skipUnless(find_spec("group_matrix"), "shared group control protocol unavailable")
+    def test_group_rejected_steer_uses_existing_ordinary_message_queue(self):
+        self.exercise_advertised_controls(steer_error=RequestRejected("turn already completed"))
+
+    def exercise_advertised_controls(self, task=None, steer_error=None):
         from group_matrix import GroupRun
 
         with tempfile.TemporaryDirectory() as temporary:
@@ -580,6 +625,8 @@ class StateTests(unittest.TestCase):
                 client = factory.return_value.__enter__.return_value
                 client.open_thread.return_value = {"id": "thread-1", "turns": []}
                 client.start.return_value = {"id": "turn-1"}
+                if steer_error:
+                    client.control.side_effect = [steer_error, {}]
                 client.next_event.return_value = {"method": "turn/completed", "params": {
                     "turn": {"id": "turn-1", "status": "interrupted"}}}
                 record = {"status": "queued"}
@@ -591,7 +638,10 @@ class StateTests(unittest.TestCase):
             self.assertTrue(calls[0][3].endswith("\n\nupdated input"))
             self.assertEqual(calls[1:], [("turn/interrupt", "thread-1", "turn-1")])
             client.start.assert_called_once()
-            self.assertEqual([call.args[:2] for call in group.settle.call_args_list], [(steer, "accepted"), (stop, "stopped")])
+            if steer_error:
+                group.settle.assert_any_call(steer, "rejected", "run_ending")
+            else:
+                self.assertEqual([call.args[:2] for call in group.settle.call_args_list], [(steer, "accepted"), (stop, "stopped")])
             group.close.assert_called_once_with("stopped")
             if task:
                 admission.assert_not_called()
@@ -800,7 +850,7 @@ class StateTests(unittest.TestCase):
         self.assertTrue(bridge.direct_member(scheduled))
         controls = queue.Queue()
         bridge.room_turns = {'!dm': {'event': scheduled, 'thread_id': 'thread', 'turn_id': 'turn', 'controls': controls, 'pending_requests': {}}}
-        bridge.journal = Mock()
+        bridge.journal = Mock(lock=threading.RLock())
         bridge.journal.data = {'cursor': 'verified-cursor'}
         bridge.reply = Mock()
         bridge.task_supplement = Mock(return_value=False)
