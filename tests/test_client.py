@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from agentteams_codex.client import Client, CodexError, completed_answer
+from agentteams_codex.client import Client, CodexError, RequestRejected, completed_answer
 
 FAKE = """import json, sys
 for line in sys.stdin:
@@ -109,7 +109,7 @@ class ClientTests(unittest.TestCase):
                 self.assertEqual(
                     client.next_event()["params"]["item"]["text"], "result"
                 )
-                with self.assertRaisesRegex(CodexError, "unsupported"):
+                with self.assertRaisesRegex(RequestRejected, "unsupported"):
                     client.request("unknown", {})
 
     def test_recovery_matches_event_and_does_not_replay_uncertain_turn(self):

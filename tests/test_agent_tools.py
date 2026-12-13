@@ -11,7 +11,7 @@ from agentteams_codex.input_barrier import InputBarrier
 
 
 def test_concurrent_turns_keep_routes_and_phase_private(tmp_path):
-    plugin = Path(os.environ["AT_SOURCE"]) / "plugins/teamharness"
+    plugin = Path(os.environ.get("AGENTTEAMS_PLUGIN_DIR", Path(os.environ["AT_SOURCE"]) / "plugins/teamharness"))
     tools = AgentTools(plugin)
     from agentteams_codex.task_protocol import common
     common(plugin, "task_cli")
@@ -112,7 +112,7 @@ def test_agent_owns_connections_across_rooms_and_roles(tmp_path):
     from agentteams_codex.config import _role, prepare
     import tomllib
 
-    plugin = Path(os.environ["AT_SOURCE"]) / "plugins/teamharness"
+    plugin = Path(os.environ.get("AGENTTEAMS_PLUGIN_DIR", Path(os.environ["AT_SOURCE"]) / "plugins/teamharness"))
     github = {"name": "github-team", "url": "http://gateway/mcp-servers/github-team/mcp"}
     sessions = []
     for role in ("manager", "team_leader", "worker", "remote"):
