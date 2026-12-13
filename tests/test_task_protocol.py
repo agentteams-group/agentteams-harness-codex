@@ -88,7 +88,7 @@ def test_refreshed_input_guard_waits_for_native_durable_checkpoint(tmp_path):
             with pytest.raises(RuntimeError):
                 task_protocol.task_response({'action': 'create'}, context, tmp_path)
         assert context['inputRefreshPending'] is True
-        def committed(sources, native_context):
+        def committed(sources, native_context, *, path=None):
             assert sources == inputs
             assert native_context["sources"] == [{"eventId": "$later"}]
             assert context['inputRefreshPending'] is True
@@ -365,3 +365,30 @@ def test_native_stdio_reads_large_task_context_from_existing_private_scope(tmp_p
     assert schema['name'] == 'task'
     assert 'overview' in schema['description']
     assert json.loads(scope.read_text())['context'] == context
+
+
+def test_failed_leader_creation_cannot_fall_back_to_message_dispatch(tmp_path, monkeypatch, capsys):
+    from agentteams_codex import admission
+    scope = tmp_path / "scope.json"
+    scope.write_text(json.dumps({"context": {"role": "leader", "sourceEvent": "$work", "sources": []}}))
+    monkeypatch.setenv(admission.ENV, str(scope))
+    monkeypatch.setenv("AGENTTEAMS_PLUGIN_DIR", str(tmp_path))
+    monkeypatch.delenv(task_protocol.CONTEXT_ENV, raising=False)
+    monkeypatch.setattr(admission, "admit", Mock())
+    tools = Mock()
+    tools.list_tools.return_value = [{"name": "message"}]
+    tools.call_tool.return_value = {"ok": True}
+    cli = Mock()
+    cli.schema.return_value = {}
+    cli.invoke.return_value = {"result": {"ok": False, "error": "invalid_task_handoff", "effect": "none"}}
+    monkeypatch.setattr(task_protocol, "common", lambda *_: cli)
+    calls = [("task", {"action": "create"}), ("message", {"message": "@worker implement it"}),
+             ("task", {"action": "create", "leader": "lead"})]
+    monkeypatch.setattr(sys, "stdin", iter(json.dumps({"id": i, "method": "tools/call", "params":
+        {"name": name, "arguments": arguments}}) for i, (name, arguments) in enumerate(calls)))
+    with patch.object(task_protocol.importlib, "import_module", return_value=tools):
+        task_protocol.main()
+    replies = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    tools.call_tool.assert_not_called()
+    assert "Task" in replies[1]["error"]["message"]
+    assert cli.invoke.call_count == 2

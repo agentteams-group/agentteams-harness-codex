@@ -81,8 +81,8 @@ class Scope:
             write(self.path, frame)
 
 
-def load():
-    path = os.getenv(ENV)
+def load(path=None):
+    path = path or os.getenv(ENV)
     if not path:
         return None
     return json.loads(Path(path).read_text())
@@ -107,24 +107,24 @@ def admit(frame):
     return result
 
 
-def publish_context(context):
-    path = os.getenv(ENV)
+def publish_context(context, path=None):
+    path = path or os.getenv(ENV)
     if not path:
         return
     path = Path(path)
     with locked(path):
-        frame = load()
+        frame = load(path)
         if frame['context']['sourceEvent'] != context['sourceEvent']:
             raise RuntimeError('Native context belongs to another admission')
         frame['context'] = context
         write(path, frame)
 
 
-def phase_complete(outcome, context):
+def phase_complete(outcome, context, path=None):
     """Only the fixed Task factory calls this with a validated common receipt."""
     if outcome.get('phaseComplete') is not True:
         return
-    path = os.getenv(ENV)
+    path = path or os.getenv(ENV)
     if not path:
         return
     path = Path(path)

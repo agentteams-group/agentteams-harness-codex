@@ -19,6 +19,39 @@ from worker_matrix_state import matrix_event_key
 
 
 class ManagedTests(unittest.TestCase):
+    def test_room_thread_continues_chat_and_task_phases_only_for_the_same_agent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            managed = ManagedMatrix.__new__(ManagedMatrix)
+            bridge = managed.bridge = Mock(home=Path(tmp), user_id="@dev:hs", journal=Journal(Path(tmp)/"journal"))
+            view = {"config_generation": "cfg"}
+            thread = "445a4b30-92ca-4fd8-91e4-000000000001"
+            path = bridge.home / "sessions" / ("rollout-test-" + thread + ".jsonl")
+            path.parent.mkdir()
+            path.write_text(json.dumps({"type":"session_meta","payload":{"id":thread}})+"\n")
+            first = {"event_id": "$one", "room_id": "!room:hs"}
+            second = {**first, "event_id": "$two"}
+            record = {"event": first, "status": "running", "thread_id": thread}
+            bridge.journal.data["events"]["$one"] = record
+            managed.remember_room_thread(record, view)
+            self.assertIsNone(managed.room_thread(second, view))
+            record["status"] = "completed"
+            bridge.journal.save()
+            bridge.journal = Journal(bridge.journal.path)
+            self.assertEqual(managed.room_thread(second, view), thread)
+            self.assertIsNone(managed.room_thread({**second, "room_id":"!other:hs"}, view))
+            bridge.user_id = "@tester:hs"
+            self.assertIsNone(managed.room_thread(second, view))
+            bridge.user_id = "@dev:hs"
+            self.assertIsNone(managed.room_thread(second, {"config_generation":"new"}))
+            for kind in ("handoff", "task_submitted", "main_task_ready", "task_assigned", "assistant_digest"):
+                event = {**second, "coordination_session":"session", "_task_protocol_meta":{
+                    "teamharness_coordination": {"kind": kind}}}
+                self.assertEqual(managed.room_thread(event, view), None if kind == "assistant_digest" else thread)
+            managed.remember_room_thread({"event":event, "thread_id":"background"}, view)
+            self.assertEqual(managed.room_thread(second, view), thread)
+            path.write_text(path.read_text()+"{}\n")
+            self.assertIsNone(managed.room_thread(second, view))
+
     def test_unmentioned_human_message_uses_leader_intake_without_mutating_event(self):
         managed = ManagedMatrix.__new__(ManagedMatrix)
         room = "!team:test"

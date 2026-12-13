@@ -9,7 +9,7 @@ import yaml
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from agentteams_codex.config import prepare, read_runtime
+from agentteams_codex.config import bailian_summary_stream, prepare, read_runtime
 from agentteams_codex.user_prompt import workspace_prompt_for_turn
 
 
@@ -53,6 +53,20 @@ class ConfigTests(unittest.TestCase):
             instructions,
             tomllib.loads((self.root / ".codex/config.toml").read_text()),
         )
+
+    def test_leader_current_room_uses_verified_task_context_and_registered_rooms(self):
+        self.config["member"].update(role="team_leader", personalRoomId="!personal:test")
+        self.config["team"].update(teamRoomId="!team:test", leaderDmRoomId="!dm:test")
+        for room, label in (("!team:test", "team chat"), ("!dm:test", "private team assistant"),
+                            ("!personal:test", "private chat"), ("!invited:test", "ordinary conversation")):
+            with self.subTest(room=room):
+                _, instructions, _ = self.prepare({"sourceRoom": room})
+                self.assertIn(f"Current Matrix room: {label} ({room})", instructions)
+                self.assertIn("agt get tasks --team team-a -o json", instructions)
+                self.assertIn("task get requires a public taskId", instructions)
+        for context in ({"context": {"task": {"id": "main", "roomId": "!work:test"}}}, {"planning": ["main"]}):
+            _, instructions, _ = self.prepare({"sourceRoom": "!work:test", **context})
+            self.assertIn("Current Matrix room: Task room (!work:test)", instructions)
 
     def test_assigned_skill_failures_do_not_prevent_native_config_and_recover(self):
         self.config["desired"]["skills"] = ["healthy", "broken", "missing"]
@@ -166,6 +180,18 @@ class ConfigTests(unittest.TestCase):
                 self.config["desired"]["mcpServers"] = [{"name": "github", "url":"https://gateway/mcp", "approvals":{"tools":"*","mode":mode}}]
                 _, _, config = self.prepare()
                 self.assertEqual(config["mcp_servers"]["github"]["default_tools_approval_mode"], "prompt")
+
+    def test_bailian_summary_stream_requires_the_exact_responses_route_and_model(self):
+        model = "qwen3.8-max"
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(bailian_summary_stream(self.config, model))
+            os.environ["AGENTTEAMS_BAILIAN_SUMMARY_ROUTES"] = "https://gateway/model-route/v1#qwen3.8-max"
+            self.assertTrue(bailian_summary_stream(self.config, model))
+            self.assertFalse(bailian_summary_stream(self.config, model + "-alias"))
+            os.environ["CODEX_BASE_URL"] = "https://other/v1"
+            self.assertFalse(bailian_summary_stream(self.config, model))
+            os.environ["CODEX_AUTH_MODE"] = "chatgpt"
+            self.assertFalse(bailian_summary_stream(self.config, model))
 
     def test_worker_has_no_leader_skills_and_gateway_keeps_route(self):
         model, prompt, config = self.prepare()

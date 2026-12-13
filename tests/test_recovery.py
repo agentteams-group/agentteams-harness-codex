@@ -16,6 +16,7 @@ sys.path[:0] = [str(lib), str(transport), str(Path(__file__).resolve().parents[1
 from task_recovery import Recovery, RecoveryConflict
 from worker_sessions import WorkerSessions
 from agentteams_codex.bridge import Bridge, Journal
+from agentteams_codex.managed_matrix import ManagedMatrix
 
 
 class RecoveryTests(unittest.TestCase):
@@ -76,6 +77,12 @@ class RecoveryTests(unittest.TestCase):
         self.bridge.plugin = self.bridge.home
         self.bridge.persist_codex = Mock()
         self.bridge.journal.data['handoff_context'] = {'$source': pending}
+        self.bridge.managed = ManagedMatrix.__new__(ManagedMatrix)
+        self.bridge.managed.bridge = self.bridge
+        event = {"room_id": "!task:test", "event_id": "$source", "recovery": {"task_id": "t1"}}
+        record = {"event": event, "status": "completed", "thread_id": thread}
+        self.bridge.journal.data["events"]["$source"] = record
+        self.bridge.managed.remember_room_thread(record, self.view)
         self.bridge.journal.save()
         native = SimpleNamespace(controller_json=Mock(), dispatched_receipts=Mock(return_value=[]))
         with patch('agentteams_codex.bridge.common', return_value=native), patch('agentteams_codex.bridge.Client') as factory:
@@ -100,6 +107,7 @@ class RecoveryTests(unittest.TestCase):
             self.bridge.journal = Journal(self.bridge.journal.path)
             self.bridge.flush_handoff_context()
             self.assertEqual(client.request.call_count, 2)
+            self.assertEqual(self.bridge.managed.room_thread({"room_id": "!task:test"}, self.view), thread)
 
     def test_late_assignment_initializes_task_server_context_without_model_turn(self):
         from agentteams_codex.task_protocol import CONTEXT_ENV
@@ -252,6 +260,33 @@ class RecoveryTests(unittest.TestCase):
         cp = self.task["execution"]["checkpoint"]
         return {**self.view, "checkpoint_digest": Recovery.digest(cp),
                 "checkpoint_version": cp["version"], "generation": self.task["execution"]["generation"]}
+
+    def test_new_assignment_continues_room_but_recovery_uses_its_checkpoint(self):
+        self.bridge.managed = ManagedMatrix.__new__(ManagedMatrix)
+        self.bridge.managed.bridge = self.bridge
+        self.bridge.persist_codex = Mock()
+        thread = "445a4b30-92ca-4fd8-91e4-000000000007"
+        rollout = self.bridge.home / "sessions" / ("rollout-test-" + thread + ".jsonl")
+        rollout.parent.mkdir()
+        rollout.write_text(json.dumps({"type": "session_meta", "payload": {"id": thread}}) + "\n")
+        def execute(event, record):
+            record.update(thread_id=thread, task_result_delivered="$done")
+            return "ok"
+        self.bridge.run_turn.side_effect = execute
+        for task_id, checkpoint, expected in [("first", None, None), ("next", None, thread),
+                                               ("retry", {"version": 1}, "recovery-thread")]:
+            key = "recovery:team/" + task_id
+            self.task.update(task_id=task_id)
+            self.task["execution"]["checkpoint"] = checkpoint
+            event = {"event_id": key, "room_id": "!task:test", "coordination_session": key, "recovery": {
+                "task_id": task_id, "team_id": "team", "spec": "task",
+                **{k: self.task["execution"][k] for k in ("instance_id", "generation", "process_id")}}}
+            record = {"event": event, "status": "queued"}
+            self.bridge.journal.data["events"][key] = record
+            with patch("agentteams_codex.bridge.task_thread", return_value=("recovery-thread" if checkpoint else None, self.view)):
+                self.bridge.process_recovered_task(key, record)
+            self.assertEqual(event["recovery"]["thread_id"], expected)
+            self.assertEqual(record["status"], "completed")
 
     def test_only_shared_descriptor_and_matching_native_bytes_can_resume(self):
         thread = "445a4b30-92ca-4fd8-91e4-000000000001"

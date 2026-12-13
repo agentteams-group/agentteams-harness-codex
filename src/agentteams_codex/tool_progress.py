@@ -1,8 +1,13 @@
 """Project native tool items into the shared Matrix tool-card protocol."""
+import json
 import math
 import time
 
 from run_progress import progress_text, progress_value as bounded
+
+FIRST_ANSWER_FLUSH_NS = 100_000_000
+FIRST_TEXT_FLUSH_NS = 500_000_000
+TEXT_FLUSH_NS = 2_000_000_000
 
 
 def run_id(event):
@@ -23,19 +28,46 @@ def continuation_reply(event, record):
     }
 
 
+def _leader_tool_result(result, failed):
+    # Publish only a category. Raw MCP responses can include private inputs and receipts.
+    error = None
+    if isinstance(result, dict):
+        for part in result.get("content") or []:
+            if not isinstance(part, dict) or not isinstance(part.get("text"), str):
+                continue
+            try:
+                receipt = json.loads(part["text"])
+            except ValueError:
+                continue
+            if isinstance(receipt, dict) and receipt.get("ok") is False:
+                failed, error = True, receipt.get("error")
+                break
+    if failed:
+        message = "工具调用未成功"
+        if error == "invalid_task_arguments":
+            message = "创建任务的参数不符合要求"
+        elif error == "native_task_context_unavailable":
+            message = "无法核验任务关联的消息"
+        return {"ok": False, "message": message}
+
+
 class ToolProgress:
-    def __init__(self, matrix, event, run_id, *, defer=False):
+    def __init__(self, matrix, event, run_id, *, defer=False, stream_answer=False):
         self.matrix, self.event, self.run_id = matrix, event, run_id
         self.calls = {}
         self.supplements = []
         self.acknowledgements = {}
         self.native_intro_closed = set()
+        self.text_streams = {}
+        self.stream_answer = stream_answer
+        self.preview_sent = False
         # An automatic reply can end silently. Keep only the latest card per
         # item up to the point where this turn has a visible result.
         self.pending = {} if defer else None
-        self.background = bool(event.get("leader_intake")) or (
-            (event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {})
-            .get("kind") == "assistant_digest")
+        self.leader_intake = bool(event.get("leader_intake"))
+        self.digest = ((event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {})
+                       .get("kind") == "assistant_digest")
+        self.background = self.leader_intake or self.digest
 
     def _publish(self, key, content, transaction):
         if self.pending is not None:
@@ -56,11 +88,120 @@ class ToolProgress:
         if text and not self.background and event_id not in self.acknowledgements:
             self.acknowledgements[event_id] = self._send_ack(event_id, progress_text(text))
 
-    def recent_tool_states(self):
-        return [
-            {"tool": call["item"]["type"], "status": call["item"].get("status", "inProgress")}
-            for call in list(self.calls.values())[-4:]
-        ]
+    def _supplement_at(self, observed_ns):
+        return next((event_id for cutoff, event_id in reversed(self.supplements) if cutoff <= observed_ns), None)
+
+    def _text_stream(self, kind, supplement):
+        return {"kind": kind, "supplement": supplement, "parts": {}, "due_ns": None,
+                "revision": 0, "event_id": None, "last_body": ""}
+
+    def _reasoning_visible(self):
+        # Unaddressed group turns may end silently. Wait for a public reply or tool.
+        return self.pending is None and not self.digest and (
+            not self.leader_intake or self.preview_sent or any(c.get("event_id") for c in self.calls.values()))
+
+    def note_reasoning(self, identity, *, received_ns=None):
+        if not isinstance(identity, str) or not identity or not self._reasoning_visible():
+            return
+        observed_ns = time.monotonic_ns() if received_ns is None else received_ns
+        stream = self.text_streams.get(identity)
+        if stream is None:
+            stream = self.text_streams[identity] = self._text_stream("summary", self._supplement_at(observed_ns))
+            stream["due_ns"] = observed_ns + FIRST_TEXT_FLUSH_NS
+            stream["activity_start_ns"] = observed_ns
+        if "activity_start_ns" in stream and not stream["parts"]:
+            stream["activity_pending"] = True
+
+    def add_text_delta(self, method, params, *, received_ns=None):
+        if self.pending is not None:
+            return
+        identity, delta = params.get("itemId"), params.get("delta")
+        if not isinstance(identity, str) or not isinstance(delta, str) or not delta:
+            return
+        observed_ns = time.monotonic_ns() if received_ns is None else received_ns
+        if method == "item/reasoning/summaryTextDelta" and self._reasoning_visible():
+            section = params.get("summaryIndex")
+            if not isinstance(section, int) or section < 0:
+                return
+            stream = self.text_streams.setdefault(identity,
+                self._text_stream("summary", self._supplement_at(observed_ns)))
+            # The activity timer must not delay the first public summary.
+            if not stream["parts"] and stream["due_ns"] is not None:
+                stream["due_ns"] = min(stream["due_ns"], observed_ns + FIRST_TEXT_FLUSH_NS)
+        elif method == "item/agentMessage/delta" and (stream := self.text_streams.get(identity)):
+            section = 0
+        else:
+            return
+        stream["parts"][section] = stream["parts"].get(section, "") + delta
+        if stream["due_ns"] is None:
+            stream["due_ns"] = observed_ns + (FIRST_ANSWER_FLUSH_NS if stream["kind"] == "answer" else FIRST_TEXT_FLUSH_NS)
+
+    def _publish_text(self, identity, stream, body, *, final=False):
+        if not body.strip():
+            return
+        preview = stream["kind"] == "answer"
+        content = {"msgtype": "m.notice", "body": body, "org.agentteams.progress_only": True,
+                   "m.mentions": {"user_ids": []},
+                   "org.agentteams.run": self._run([{"type": "text", "text": body} if preview
+                       else {"type": "thinking", "content": body}], stream["supplement"])}
+        if preview:
+            content.update({"org.agentteams.answer_preview": True, "org.agentteams.streaming": True})
+            # Only native segments joined by final_answer belong to the same body.
+            # Early acknowledgements and optional Leader replies are replaceable.
+            if stream.get("answer_segment"):
+                content["org.agentteams.answer_segment"] = True
+        elif not final:
+            content["org.agentteams.streaming"] = True
+        transaction = f"codex:{self.event['event_id']}:{self.run_id}:{stream['kind']}:{identity}"
+        if stream["event_id"]:
+            content = {**content, "m.new_content": content,
+                       "m.relates_to": {"rel_type": "m.replace", "event_id": stream["event_id"]}}
+            transaction += ":final" if final else f":{stream['revision']}"
+        event_id = self._publish((stream["kind"], identity), content, transaction)
+        if preview and event_id:
+            self.preview_sent = True
+        if not stream["event_id"]:
+            stream["event_id"] = event_id
+        stream["revision"] += 1
+        stream["last_body"] = body
+
+    def _stream_body(self, stream, text=None):
+        body = text or "\n\n".join(value for _, value in sorted(stream["parts"].items()))
+        if self.leader_intake and stream["kind"] == "answer":
+            # Native final answers can stream without a delivery marker.
+            # Untyped items could still be pre-tool narration.
+            from leader_room_input import leader_result
+            body = ("" if "PUBLIC_REPLY".startswith(body.strip()) else
+                    leader_result(body, allow_unmarked=stream["native_final"]))
+        body = progress_text(body)
+        if stream["kind"] == "answer" and (
+            "NO_REPLY".startswith(body.strip()) or body.lstrip().startswith("NO_REPLY")
+        ):
+            return ""
+        return body
+
+    def flush_text(self, *, now_ns=None):
+        now_ns = time.monotonic_ns() if now_ns is None else now_ns
+        for identity, stream in self.text_streams.items():
+            due = stream["due_ns"]
+            if due is None or now_ns < due:
+                continue
+            first_answer = stream["kind"] == "answer" and not stream["event_id"]
+            stream["due_ns"] = now_ns + (FIRST_TEXT_FLUSH_NS if first_answer else TEXT_FLUSH_NS)
+            if "activity_start_ns" in stream and not stream["parts"]:
+                if not stream.pop("activity_pending", False):
+                    continue
+                elapsed = (now_ns - stream["activity_start_ns"]) // 1_000_000_000
+                body = f"正在推理 · {elapsed} 秒" if stream["event_id"] else "正在推理…"
+            else:
+                body = self._stream_body(stream)
+            if not body or body == stream["last_body"]:
+                if not stream["event_id"]:
+                    stream["due_ns"] = None
+                continue
+            self._publish_text(identity, stream, body)
+        deadlines = [stream["due_ns"] for stream in self.text_streams.values() if stream["due_ns"] is not None]
+        return min(1, max(0.01, (min(deadlines) - now_ns) / 1_000_000_000)) if deadlines else 1
 
     def _send_ack(self, event_id, text, previous=None):
         run = self._run([{"type": "text", "text": text}], event_id)
@@ -78,9 +219,35 @@ class ToolProgress:
             transaction += ":commentary"
         return self._publish(("supplement", event_id), content, transaction)
 
-    def finish(self, kind, *, silent=False):
-        if self.background or silent:
+    def preview(self, text):
+        self._publish_text("final", self._text_stream("answer", None), progress_text(text))
+
+    def _finish_reasoning(self, identity, stream, summary="", kind="quiet"):
+        if not summary and stream["parts"]:
+            summary = self._stream_body(stream)
+        if not summary and stream["event_id"]:
+            summary = {"quiet": "推理已结束", "cancelled": "推理已停止", "failed": "推理已中断"}[kind]
+        self._publish_text(identity, stream, summary, final=True)
+
+    def finish(self, kind, *, silent=False, answer=""):
+        # Interrupted turns may have no item/completed notification.
+        for identity, stream in list(self.text_streams.items()):
+            if stream["kind"] == "summary":
+                del self.text_streams[identity]
+                if stream["event_id"]:
+                    self._finish_reasoning(identity, stream, kind=kind)
+        if silent and not self.leader_intake:
             return
+        if self.leader_intake and self.stream_answer and kind == "quiet" and not silent and not self.preview_sent and answer:
+            # Short or untyped answers may settle before the first flush.
+            # Preview the confirmed answer before the native snapshot and durable send.
+            self.preview(answer)
+        if self.background:
+            # A durable reply closes the run. Otherwise close any visible progress here.
+            if kind == "quiet" and not silent:
+                return
+            if not self.preview_sent and not any(call.get("event_id") for call in self.calls.values()):
+                return
         for content, transaction in (self.pending or {}).values():
             self.matrix.send_content(self.event["room_id"], content, transaction)
         text = {"quiet": "本轮已结束", "cancelled": "本轮已停止", "failed": "本轮执行已中断，请核查失败记录"}[kind]
@@ -91,17 +258,51 @@ class ToolProgress:
         }, f"codex:{self.event['event_id']}:{self.run_id}:end:{kind}")
 
     def update(self, method, item, *, received_ns=None):
-        if self.background:
-            return
         kind, identity = item.get('type'), item.get('id')
         # Use the native notification time even when the reader queued events
         # while waiting for the steer RPC or a Matrix send.
         observed_ns = time.monotonic_ns() if received_ns is None else received_ns
-        supplement = next((event_id for cutoff, event_id in reversed(self.supplements) if cutoff <= observed_ns), None)
-        if identity and method == 'item/completed' and (kind == 'reasoning' or (kind == 'agentMessage' and item.get('phase') == 'commentary')):
-            text = '\n\n'.join(item.get('summary') or []) if kind == 'reasoning' else item.get('text', '')
+        supplement = self._supplement_at(observed_ns)
+        if identity and kind == "agentMessage":
+            if (method == "item/started" and self.stream_answer and self.pending is None
+                    and (not self.background or self.leader_intake) and item.get("phase") in (None, "final_answer")):
+                self.text_streams[identity] = {**self._text_stream("answer", supplement),
+                                               "native_final": item.get("phase") == "final_answer",
+                                               "answer_segment": not self.leader_intake}
+            elif method == "item/completed":
+                stream = self.text_streams.pop(identity, None)
+                # Flush even before the first timer, but never preview a synthetic
+                # task receipt. It has start/completion events without text deltas.
+                if stream and stream["parts"] and item.get("phase") != "commentary":
+                    body = self._stream_body(stream, item.get("text"))
+                    if body and body != stream["last_body"]:
+                        self._publish_text(identity, stream, body, final=True)
+                elif self.leader_intake and self.stream_answer and self.pending is None and not self.preview_sent:
+                    from leader_room_input import leader_result
+                    public = leader_result(item.get("text") or "")
+                    if public != "NO_REPLY":
+                        self._publish_text(identity, stream or self._text_stream("answer", supplement), progress_text(public))
+        if identity and kind == "reasoning" and method == "item/completed":
+            stream = self.text_streams.pop(identity, None)
+            if self.background and not stream:
+                return
+            text = "" if self.background and not stream["parts"] else progress_text("\n\n".join(item.get("summary") or []))
+            self._finish_reasoning(identity, stream or self._text_stream("summary", supplement), text)
+            return
+        if self.background:
+            if not (self.leader_intake and self.stream_answer and kind == "mcpToolCall" and identity):
+                return
+            # Only surface public operations, never arbitrary background tools or their arguments.
+            if identity not in self.calls:
+                create = (item.get("server") == "teamharness" and item.get("tool") == "task"
+                          and (item.get("arguments") or {}).get("action") == "create")
+                read = item.get("tool") == "issue_read" and (item.get("server") or "").startswith("github")
+                if not (create or read):
+                    return
+        if identity and method == 'item/completed' and kind == 'agentMessage' and item.get('phase') == 'commentary':
+            text = item.get('text', '')
             if text:
-                if kind == 'agentMessage' and supplement and supplement not in self.native_intro_closed:
+                if supplement and supplement not in self.native_intro_closed:
                     self.native_intro_closed.add(supplement)
                     self.acknowledgements[supplement] = self._send_ack(
                         supplement, progress_text(text), self.acknowledgements.get(supplement))
@@ -147,6 +348,14 @@ class ToolProgress:
                 status = 'failed'
             elif item.get('status') == 'completed' and (kind != 'commandExecution' or item.get('exitCode') == 0):
                 status = 'succeeded'
+        if self.leader_intake:
+            if name == "teamharness.task":
+                arguments = {"action": "create"}
+            else:
+                name, arguments = "读取 Issue", {}
+            result = _leader_tool_result(result, failed)
+            if result:
+                status = "failed"
         block = {'type': 'tool_call', 'tool_name': name, 'tool_call_id': identity,
                  'arguments': bounded(arguments if isinstance(arguments, dict) else {'value': arguments}), 'status': status}
         if 'started_at' in call:
@@ -161,7 +370,7 @@ class ToolProgress:
                 elapsed_ms = max(1, round(duration)) if duration > 0 else 0
                 block['finished_at'] = call['started_at'] + elapsed_ms
         if method == 'item/completed':
-            if item.get('error'):
+            if item.get('error') and not self.leader_intake:
                 result = {'error': item['error'], 'result': result}
             if result is not None:
                 block['result'] = bounded(result)

@@ -1,9 +1,11 @@
+import json
+import queue
 import sys
 import tempfile
 import time
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from agentteams_codex.client import Client, CodexError, completed_answer
@@ -26,6 +28,39 @@ for line in sys.stdin:
 
 
 class ClientTests(unittest.TestCase):
+    def test_reasoning_delta_only_queues_a_timestamped_activity_signal(self):
+        client = Client.__new__(Client)
+        client.messages = queue.Queue()
+        ids = {"itemId": "r", "threadId": "thread", "turnId": "turn"}
+        client.proc = Mock(stdout=[json.dumps({"method": "item/reasoning/textDelta",
+                                   "params": {**ids, "delta": text, "contentIndex": 0}})
+                                   for text in ("", "private")])
+        client._read()
+        event = client.messages.get_nowait()
+        self.assertEqual(event["params"], ids)
+        self.assertGreater(event["_agentteams_received_ns"], 0)
+        self.assertIsInstance(client.messages.get_nowait(), CodexError)
+
+    def test_bailian_summary_uses_one_delta_source_per_item(self):
+        client = Client.__new__(Client)
+        client.messages = queue.Queue()
+        ids = {"threadId": "thread", "turnId": "turn"}
+        def frame(item, source, text):
+            index = "contentIndex" if source == "textDelta" else "summaryIndex"
+            return json.dumps({"method": "item/reasoning/" + source,
+                               "params": {**ids, "itemId": item, index: 0, "delta": text}})
+        client.proc = Mock(stdout=[frame("a", "textDelta", ""), frame("a", "textDelta", "核对"),
+                                   frame("b", "summaryTextDelta", "同步"),
+                                   frame("a", "summaryTextDelta", "核对范围"),
+                                   frame("a", "textDelta", "范围"), frame("b", "textDelta", "同步")])
+        client._read(bailian_summaries=True)
+        for item, text in [("a", "核对"), ("b", "同步"), ("a", "范围")]:
+            event = client.messages.get_nowait()
+            self.assertEqual(event["method"], "item/reasoning/summaryTextDelta")
+            self.assertEqual(event["params"], {**ids, "itemId": item, "summaryIndex": 0, "delta": text})
+            self.assertGreater(event["_agentteams_received_ns"], 0)
+        self.assertIsInstance(client.messages.get_nowait(), CodexError)
+
     def test_recovery_preserves_empty_final_for_an_optional_reply(self):
         thread = {"turns": [{"status": "completed", "items": [
             {"type": "userMessage", "content": [{"type": "text", "text": "[AgentTeams event $auto]"}]},

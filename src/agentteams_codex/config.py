@@ -10,6 +10,7 @@ import yaml
 from task_recovery import enabled as managed_worker
 from worker_runtime_config import project, sync_skill_files
 from agentteams_skill_warnings import check_skill, report_warnings
+from .agent_tools import shared_remote
 from .native_telemetry import configuration as native_telemetry_configuration
 from runtime_control import approval_mode, mcp_approval
 
@@ -114,7 +115,17 @@ def responses_gateway(config):
     return gateway if gateway.endswith("/v1") else gateway + "/v1"
 
 
-def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_attributes=None, task_scope=None) -> tuple[str, str]:
+def bailian_summary_stream(config, model):
+    # The Controller projects "agentteams-gateway" for every upstream provider.
+    # Only explicit Bailian Responses bindings use reasoning_text as a summary.
+    routes = os.getenv("AGENTTEAMS_BAILIAN_SUMMARY_ROUTES", "").split()
+    if not routes:
+        return False
+    gateway = responses_gateway(config)
+    return gateway is not None and f"{gateway}#{model}" in routes
+
+
+def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_attributes=None, task_scope=None, agent_tools=False) -> tuple[str, str]:
     member = config["member"]
     role = _role(config)
     home.mkdir(parents=True, exist_ok=True)
@@ -174,10 +185,30 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
             {"member": member, "team": config.get("team", {})}, allow_unicode=True
         ),
         "" if any((task_scope or {}).get(key) for key in ("execution", "planning", "review", "completion")) else
-        "Files received from Matrix are in inbox/. Read them with your tools. Put files you intend to return in outbox/. Reply directly in the current room; do not send the same reply again through MCP.",
+        "Files received from Matrix are in inbox/. Read them with your tools. To return a file to the current room, put it in outbox/ for automatic delivery and reply directly. Use artifact publish_file for files you are not returning through outbox/.",
         "Use your native TeamHarness task tool for Task operations. The task system prepares inputs, advances accepted dependencies and delivers results to the original conversation automatically. Read its receipts; do not duplicate notifications.",
         "Keep a preview server needed by later tools in a foreground exec_command session with a short yield_time_ms, and retain its returned session ID. A nohup or ampersand child can be reaped when its launching command exits. Verify the server is still alive when probing its reachable address from the remote browser; connection refusal alone does not establish network isolation. Stop only your own server session after testing.",
     ]
+    if role == "leader" and (room := (task_scope or {}).get("sourceRoom")):
+        team = config.get("team") or {}
+        task = (task_scope.get("context") or {}).get("task") or {}
+        if task.get("roomId") == room or any(task_scope.get(k) for k in ("planning", "review", "completion")):
+            label = "Task room"
+        elif room == team.get("teamRoomId"):
+            label = "team chat"
+        elif room == team.get("leaderDmRoomId"):
+            label = "private team assistant"
+        elif room == member.get("personalRoomId"):
+            label = "private chat"
+        else:
+            label = "ordinary conversation"
+        context.append(f"Current Matrix room: {label} ({room})")
+        if team.get("name"):
+            context.append(
+                f"To find an existing Task by Issue, check agt get tasks --team {team['name']} -o json. "
+                "task get requires a public taskId from a receipt or the task_id field. "
+                "A failed or incomplete lookup does not establish that a Task is absent."
+            )
     if (task_scope or {}).get("planning"):
         context.append("你正在任务房间规划。先分析需求和成员分工，再一次性调用 task plan，提供 overview：用中文说明任务目标、必要要求、验收标准、实际节点分工和最终产物。不要整段复述原始提示词。系统只在规划保存后发布这条概要，确认发布后才派发首个节点；你不要再发送受理回执或重复概要。")
     if role == "manager":
@@ -242,29 +273,34 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
     lines += [
         "[mcp_servers.teamharness]",
         f"command = {json.dumps(sys.executable)}",
-        'args = ["-m", "agentteams_codex.task_protocol"]',
-        f"cwd = {json.dumps(str(plugin))}",
         "required = true",
         # Builtin TeamHarness already enforces Controller role/task authority.
         'default_tools_approval_mode = "approve"',
         "startup_timeout_sec = 30",
-        "env_vars = "
-        + json.dumps(
-            sorted(
-                name
-                for name in os.environ
-                if name == "PYTHONPATH" or name.startswith(("AGENTTEAMS_", "TEAMHARNESS_", "MC_"))
-            ) + ["AGENTTEAMS_RUN_ID", "AGENTTEAMS_CODEX_TASK_CONTEXT", "AGENTTEAMS_CODEX_INPUT_BARRIER", "AGENTTEAMS_CODEX_NATIVE_SCOPE"]
-        ),
     ]
-    lines += [
-        "[mcp_servers.teamharness.env]",
-        f"AGENTTEAMS_AGENT_ROLE = {json.dumps(role)}",
-        f"AGENTTEAMS_WORKER_ROLE = {json.dumps(role)}",
-        f"AGENTTEAMS_PLUGIN_DIR = {json.dumps(str(plugin))}",
-        f"TEAMHARNESS_SHARED_DIR = {json.dumps(os.getenv('TEAMHARNESS_SHARED_DIR') or os.getenv('AGENTTEAMS_SHARED_DIR') or str(home.parent / 'shared'))}",
-    ]
-    lines.extend(mcp_config_lines(config))
+    if agent_tools:
+        lines.append('env_vars = ["PYTHONPATH"]')
+    else:
+        lines += [
+            'args = ["-m", "agentteams_codex.task_protocol"]',
+            f"cwd = {json.dumps(str(plugin))}",
+            "env_vars = "
+            + json.dumps(
+                sorted(
+                    name
+                    for name in os.environ
+                    if name == "PYTHONPATH" or name.startswith(("AGENTTEAMS_", "TEAMHARNESS_", "MC_"))
+                ) + ["AGENTTEAMS_RUN_ID", "AGENTTEAMS_CODEX_TASK_CONTEXT", "AGENTTEAMS_CODEX_INPUT_BARRIER", "AGENTTEAMS_CODEX_NATIVE_SCOPE"]
+            ),
+        ]
+        lines += [
+            "[mcp_servers.teamharness.env]",
+            f"AGENTTEAMS_AGENT_ROLE = {json.dumps(role)}",
+            f"AGENTTEAMS_WORKER_ROLE = {json.dumps(role)}",
+            f"AGENTTEAMS_PLUGIN_DIR = {json.dumps(str(plugin))}",
+            f"TEAMHARNESS_SHARED_DIR = {json.dumps(os.getenv('TEAMHARNESS_SHARED_DIR') or os.getenv('AGENTTEAMS_SHARED_DIR') or str(home.parent / 'shared'))}",
+        ]
+    lines.extend(mcp_config_lines(config, agent_tools=agent_tools))
     lines += native_telemetry_configuration(trace_attributes)
     path = home / "config.toml"
     with tempfile.NamedTemporaryFile(mode="w", dir=home, delete=False) as temporary:
@@ -274,12 +310,12 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
         temporary.write("\n".join(lines) + "\n")
     Path(temporary.name).replace(path)
     if (task_scope or {}).get('completion'):
-        context.append("你正在总体验收收尾。报告第一句明确写验收通过或需要返工，再列实际交付文件、必要验证证据及限制。正文保持简短，不重复整份需求、不堆砌长验收表格；完整细节保留在报告文件中。通过 task complete 提交真实验收报告，系统会在任务房间保留这段正文并回传原会话；过程折叠后仍须直接看到结论和产物。")
+        context.append("你正在总体验收收尾。通过 task complete 提交一份简短的验收报告，第一句写明验收通过或需要返工，再说明关键验证结果、限制和交付链接。默认省略 artifacts。仅在用户明确要求在会话中交付文件时才选取指定的最终文件。阶段文件和详细证据留在任务产物中。系统会将报告保留在任务房间并回传原会话。")
     context.append("面向用户的开始说明、公开过程摘要、阶段结论和验收报告统一使用中文。发起任务时，系统会完整保存当前 Human 原文；create.spec 只补充本条输入以外不可缺少的前文，当前输入完整时省略 spec，不要复制或改写当前需求来填 spec。你无需发送独立的接收、保存、已通知等回执。")
     return model, "\n\n".join(filter(None, context))
 
 
-def mcp_config_lines(config: dict) -> list[str]:
+def mcp_config_lines(config: dict, *, agent_tools=False) -> list[str]:
     lines = []
     seen = {"teamharness"}
     for server in config.get("desired", {}).get("mcpServers", []):
@@ -299,6 +335,9 @@ def mcp_config_lines(config: dict) -> list[str]:
                 raise ValueError(
                     "Codex supports Streamable HTTP MCP; legacy SSE is not supported"
                 )
+            if agent_tools and shared_remote(server):
+                lines += [f"command = {json.dumps(sys.executable)}", 'env_vars = ["PYTHONPATH"]']
+                continue
             lines.append(f"url = {json.dumps(server['url'])}")
             lines.append('bearer_token_env_var = "CODEX_GATEWAY_KEY"')
         elif server.get("command"):

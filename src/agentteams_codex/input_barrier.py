@@ -13,8 +13,8 @@ import tempfile
 ENV = 'AGENTTEAMS_CODEX_INPUT_BARRIER'
 
 
-def checkpoint(inputs, context):
-    path = os.environ.get(ENV)
+def checkpoint(inputs, context, *, path=None):
+    path = path or os.environ.get(ENV)
     if not path:
         raise RuntimeError('Native durable input barrier is unavailable')
     with socket.socket(socket.AF_UNIX) as connection:
