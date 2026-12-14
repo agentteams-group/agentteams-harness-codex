@@ -17,13 +17,15 @@ import sys
 import tarfile
 import tempfile
 import threading
+import traceback
 import time
 import urllib.parse
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 
 import yaml
 
 from .agent_tools import AgentTools
+from .chat_context import ChatContext, context_handler
 from .client import Client, CodexError, RequestRejected, collect_answer, completed_answer, final_answer
 from .native_input import rollout_digest, checkpoint_rows_present, saved_message
 from .input_barrier import InputBarrier, ENV as BARRIER_ENV
@@ -35,7 +37,7 @@ from .config import bailian_summary_stream, managed_worker, mcp_config_lines, na
 from .user_prompt import workspace_prompt_for_turn
 from agentteams_prompt_origin import PromptInputs
 from .protected_turn import ProtectedTurns
-from .task_protocol import CONTEXT_ENV, prepare_turn, delivery_context, common
+from .task_protocol import CONTEXT_ENV, prepare_turn, creation_hint, delivery_context, common
 from .native_telemetry import trace_attributes, turn_config_args
 from .mcp_approvals import automatic_native_response, automatic_response, is_tool_approval, decision as mcp_decision
 
@@ -145,7 +147,9 @@ def actionable_events(payload, rooms, user_id, agents, allowed_senders=None):
         if room_id not in rooms:
             continue
         for event in room.get("timeline", {}).get("events", []):
-            content = event.get("content", {})
+            content = event.get("content")
+            if not isinstance(content, dict):
+                continue
             if event.get("event_id") in by_id and isinstance(content.get("com.agentteams.answer"), dict):
                 from runtime_hitl import attention_answer
                 if not attention_answer(content):
@@ -159,7 +163,8 @@ def actionable_events(payload, rooms, user_id, agents, allowed_senders=None):
                 and content.get("msgtype") == "m.text"
                 and event.get("event_id")
                 and content.get("body")
-                and not event.get("unsigned", {}).get("redacted_because")
+                and not (event.get("unsigned") or {}).get("redacted_because")
+                and isinstance(trigger, dict)
                 and trigger.get("type") == "PROJECT_REQUESTED"
                 and trigger.get("kind") == "self_cross_session"
                 and trigger.get("agentId") == user_id
@@ -329,6 +334,7 @@ class Bridge:
         restore_codex(self.runtime_path.parent / "codex-state.tar.gz", self.home)
         self.stop = threading.Event()
         self.room_turns = {}
+        self.context = ChatContext(self)
         self.config_lock = threading.RLock()
         self.last_sync = 0
         self.reported_ready = False
@@ -994,7 +1000,9 @@ class Bridge:
                         self.reported_ready = True
             except Exception as error:
                 detail = error.stderr if isinstance(error, subprocess.CalledProcessError) and error.stderr else str(error)
-                trace_event("poll.failed", stage=stage, error_type=type(error).__name__, error=detail[:4096])
+                frame = traceback.extract_tb(error.__traceback__, limit=-1)[0]
+                trace_event("poll.failed", stage=stage, error_type=type(error).__name__, error=detail[:4096],
+                            origin=f"{Path(frame.filename).name}:{frame.lineno}:{frame.name}")
                 print(
                     f"[agentteams-codex] Matrix poll failed: {type(error).__name__}",
                     flush=True,
@@ -1105,8 +1113,6 @@ class Bridge:
         if (saved.get("sourceEvent") == event["event_id"]
                 and checkpoint_rows_present(self.home, saved.get("threadId"), saved.get("rows"))):
             task_context.update(sources=saved["sources"], inputRefreshPending=False)
-            task_facts += "\n[Task input references]\n" + json.dumps([
-                {key: source[key] for key in ("inputId", "eventId")} for source in saved["sources"]])
         with self.config_lock:
             model, instructions = prepare(config, self.home, self.workspace, self.plugin, task_scope=task_context,
                                           agent_tools=bool(self.agent_tools))
@@ -1195,16 +1201,13 @@ class Bridge:
             if task_id := intake.get("taskId"):
                 message_context += f"Current Task ID: {task_id}\n"
             elif len(task_context.get("sources", [])) == 1:
-                message_context += (
-                    "If creating a Task, use only action=create, leader, title, "
-                    f"inputId={task_context['sources'][0]['inputId']} and optional spec for prior context. "
-                    "Omit team and relatedInputIds. Only one input reference is supplied.\n"
-                )
-        if event.get("leader_intake") or event.get("room_history"):
-            message_context += "Original human message follows:\n"
+                message_context += "For task create, use only action=create, leader, title and optional spec for prior context.\n"
         text, image = event["body"], None
         if message_context and text.startswith("> <@"):
             text = re.sub(r"^(?:> [^\r\n]*\r?\n)+\r?\n", "", text, count=1)
+        binding = "" if intake and intake.get("taskId") else creation_hint(task_context)
+        if event.get("leader_intake") or event.get("room_history") or binding:
+            message_context += binding + "Original human message follows:\n"
         if event["kind"] != "text":
             text, attachment = materialize_attachment(
                 event,
@@ -1668,13 +1671,18 @@ class Bridge:
                     )
                     if method in {"item/started", "item/completed"}:
                         item = params.get("item", {})
+                        if item.get("type") == "contextCompaction":
+                            room_turn["compacting"] = method == "item/started"
+                            if method == "item/completed" and slot == event["room_id"]:
+                                with self.context.lock:
+                                    self.context.queued.pop(slot, None)
                         if item.get("type") in {"commandExecution", "mcpToolCall", "fileChange"}:
                             failed = bool(item.get("error")) or item.get("exitCode") not in (None, 0) or item.get("status") == "failed"
                             trace_event("tool.begin" if method == "item/started" else "tool.end",
                                         event_id=event["event_id"], room_id=event["room_id"],
                                         tool_type=item.get("type"), item_id=item.get("id"), status="failed" if failed else item.get("status"),
                                         error=item.get("error") or ((item.get("aggregatedOutput") or "")[:4096] if failed else None), exit_code=item.get("exitCode"))
-                    if method in {"item/started", "item/completed"} and (show_tools or params.get("item", {}).get("type") in {"reasoning", "agentMessage"}):
+                    if method in {"item/started", "item/completed"} and (show_tools or params.get("item", {}).get("type") in {"reasoning", "agentMessage", "contextCompaction"}):
                         try:
                             tool_progress.update(method, params.get("item", {}), received_ns=message.get("_agentteams_received_ns"))
                         except Exception as error:
@@ -1999,7 +2007,7 @@ class Bridge:
                 return
             identity["thread_id"], selection = task_thread(self.home, recovery, task, work)
             if not cp and not selection.get("cache") and getattr(self, "managed", None):
-                identity["thread_id"] = self.managed.room_thread(event, selection)
+                identity["thread_id"] = self.managed.room_thread(event)
             event["body"] = recovery.resume_text({**task, "team_id": team, "spec": identity["spec"]})
             try:
                 answer = self.run_turn(event, record)
@@ -2009,7 +2017,7 @@ class Bridge:
                 raise
             self.persist_codex()
             if getattr(self, "managed", None):
-                self.managed.remember_room_thread(record, selection)
+                self.managed.remember_room_thread(record)
             if record.get('task_result_delivered'):
                 record['status'] = 'completed'
                 self.journal.save()
@@ -2080,7 +2088,9 @@ class Bridge:
                     except (RecoveryConflict, RecoveryUnavailable) as error:
                         trace_event("task.scan_pending", error_type=type(error).__name__)
                     next_discovery = time.monotonic() + 5
-                self.schedule_rooms(running)
+                with self.context.lock:
+                    self.context.schedule(running)
+                    self.schedule_rooms(running)
                 self.stop.wait(0.2)
         finally:
             self.stop.set()
@@ -2165,26 +2175,8 @@ def main():
         threading.Thread(target=serve, args=(receipts, "codex"),
                          kwargs={"wake": bridge.manager_receipt_wake}, daemon=True).start()
 
-    class Health(BaseHTTPRequestHandler):
-        def do_GET(self):
-            ready = bool(bridge.last_sync and time.time() - bridge.last_sync < 90)
-            body = json.dumps(
-                {"ok": ready, "runtime": "codex", "active": bool(bridge.running)}
-            ).encode()
-            self.send_response(
-                200
-                if self.path == "/healthz" and ready
-                else 503 if self.path == "/healthz" else 404
-            )
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, *_):
-            pass
-
     server = ThreadingHTTPServer(
-        ("0.0.0.0", int(os.getenv("AGENTTEAMS_CONSOLE_PORT", "8088"))), Health
+        ("0.0.0.0", int(os.getenv("AGENTTEAMS_CONSOLE_PORT", "8088"))), context_handler(bridge)
     )
     threading.Thread(target=server.serve_forever, daemon=True).start()
     for signum in (signal.SIGTERM, signal.SIGINT):

@@ -81,8 +81,8 @@ class StateTests(unittest.TestCase):
                     self.assertNotIn("Use a formal Task only", args[1])
                     self.assertNotIn("When delegating in this room", args[1])
                     self.assertIn("task create", args[1])
-                    self.assertIn("inputId=input-1", args[1])
-                    self.assertIn("Omit team and relatedInputIds", args[1])
+                    self.assertNotIn("input-1", args[1])
+                    self.assertIn("Omit inputId and relatedInputIds", args[1])
                     self.assertIn("before the first tool", args[1])
                     self.assertTrue(args[1].endswith("你安排下吧"))
                     return {"id": "turn"}

@@ -14,7 +14,7 @@ from agentteams_codex.managed_matrix import ManagedMatrix
 from agentteams_codex.tool_progress import ToolProgress
 from agentteams_codex.tool_hook import checkpoint_tool, confirm_native_tool
 from agentteams_receipts import Receipts
-from task_recovery import RecoveryConflict
+from task_recovery import RecoveryConflict, RecoveryUnavailable
 from worker_matrix_state import matrix_event_key
 
 
@@ -23,7 +23,6 @@ class ManagedTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             managed = ManagedMatrix.__new__(ManagedMatrix)
             bridge = managed.bridge = Mock(home=Path(tmp), user_id="@dev:hs", journal=Journal(Path(tmp)/"journal"))
-            view = {"config_generation": "cfg"}
             thread = "445a4b30-92ca-4fd8-91e4-000000000001"
             path = bridge.home / "sessions" / ("rollout-test-" + thread + ".jsonl")
             path.parent.mkdir()
@@ -32,25 +31,28 @@ class ManagedTests(unittest.TestCase):
             second = {**first, "event_id": "$two"}
             record = {"event": first, "status": "running", "thread_id": thread}
             bridge.journal.data["events"]["$one"] = record
-            managed.remember_room_thread(record, view)
-            self.assertIsNone(managed.room_thread(second, view))
+            managed.remember_room_thread(record)
+            self.assertIsNone(managed.room_thread(second))
             record["status"] = "completed"
             bridge.journal.save()
             bridge.journal = Journal(bridge.journal.path)
-            self.assertEqual(managed.room_thread(second, view), thread)
-            self.assertIsNone(managed.room_thread({**second, "room_id":"!other:hs"}, view))
+            self.assertEqual(managed.room_thread(second), thread)
+            self.assertIsNone(managed.room_thread({**second, "room_id":"!other:hs"}))
             bridge.user_id = "@tester:hs"
-            self.assertIsNone(managed.room_thread(second, view))
+            self.assertIsNone(managed.room_thread(second))
             bridge.user_id = "@dev:hs"
-            self.assertIsNone(managed.room_thread(second, {"config_generation":"new"}))
+            binding = bridge.journal.data["room_threads"][second["room_id"]]
+            self.assertNotIn("config", binding)
+            binding["config"] = "legacy"
+            self.assertEqual(managed.room_thread(second), thread)
             for kind in ("handoff", "task_submitted", "main_task_ready", "task_assigned", "assistant_digest"):
                 event = {**second, "coordination_session":"session", "_task_protocol_meta":{
                     "teamharness_coordination": {"kind": kind}}}
-                self.assertEqual(managed.room_thread(event, view), None if kind == "assistant_digest" else thread)
-            managed.remember_room_thread({"event":event, "thread_id":"background"}, view)
-            self.assertEqual(managed.room_thread(second, view), thread)
+                self.assertEqual(managed.room_thread(event), None if kind == "assistant_digest" else thread)
+            managed.remember_room_thread({"event":event, "thread_id":"background"})
+            self.assertEqual(managed.room_thread(second), thread)
             path.write_text(path.read_text()+"{}\n")
-            self.assertIsNone(managed.room_thread(second, view))
+            self.assertIsNone(managed.room_thread(second))
 
     def test_unmentioned_human_message_uses_leader_intake_without_mutating_event(self):
         managed = ManagedMatrix.__new__(ManagedMatrix)
@@ -74,6 +76,22 @@ class ManagedTests(unittest.TestCase):
             self.assertIsNone(managed.event(room, raw))
             route.assert_called_once()
 
+    def test_null_optional_matrix_fields_do_not_drop_a_shared_batch(self):
+        managed = ManagedMatrix.__new__(ManagedMatrix)
+        room = "!team:test"
+        managed.decode = actionable_events
+        managed.bridge = Mock(user_id="@lead:test", agent_ids=set(), rooms={room: "team"},
+                              config={"team": {"admin": None}, "desired": {"channelPolicy": None}})
+        managed.bridge.matrix.request.return_value = {"joined_rooms": [room]}
+        managed.observe({})
+        raw = {"type": "m.room.message", "event_id": "$input", "sender": "@lead:test", "unsigned": None,
+               "content": {"msgtype": "m.text", "body": "ok", "m.teamharness.trigger": None}}
+        with patch.dict(os.environ, {"AGENTTEAMS_MATRIX_DOMAIN": "test"}):
+            self.assertIsNone(managed.classify(room, raw))
+            raw["sender"] = "@human:test"
+            raw["content"]["m.mentions"] = {"user_ids": ["@lead:test"]}
+            self.assertEqual(managed.classify(room, raw), ("message", None))
+
     def test_saved_no_reply_closes_leader_intake_without_any_room_message(self):
         managed = ManagedMatrix.__new__(ManagedMatrix)
         event = {"leader_intake": {"eligible": True}, "shared_key": "key",
@@ -92,6 +110,32 @@ class ManagedTests(unittest.TestCase):
         progress.update("item/completed", {"type": "reasoning", "id": "thought", "summary": ["done"]})
         progress.finish("quiet")
         wire.send_content.assert_not_called()
+
+    def test_silent_leader_without_completion_requests_phase_retry(self):
+        managed = ManagedMatrix.__new__(ManagedMatrix)
+        managed.bridge = Mock()
+        managed.matrix = Mock()
+        managed.matrix.message.return_value = {"recovery": "deliver"}
+        managed.matrix.message_claim.return_value = {"recovery": "deliver", "identity": {},
+                                                     "saved_result": "NO_REPLY"}
+        event = {"shared_key": "key", "event_id": "$ready", "room_id": "!task:test",
+                 "_task_protocol_meta": {"teamharness_coordination": {
+                     "id": "a" * 32, "kind": "main_task_ready"}}}
+        with patch("agentteams_codex.managed_matrix.common") as common:
+            common.return_value.invoke.return_value = {"active": True}
+            with self.assertRaises(RecoveryUnavailable):
+                managed.message_turn({"event": event})
+            managed.matrix.message_complete.assert_not_called()
+            common.reset_mock()
+            common.return_value.invoke.return_value = {"retry_queued": True}
+            managed.message_turn({"event": event})
+            common.return_value.invoke.assert_called_once_with({
+                "operation": "admit_event", "action": "retry",
+                "eventId": "a" * 32, "nativeEventId": "$ready"})
+            common.reset_mock()
+            managed.message_turn({"event": event, "task_presentation": ""})
+            common.assert_not_called()
+        self.assertEqual(managed.matrix.message_complete.call_count, 2)
 
     def test_saved_no_reply_to_worker_is_silent_without_leader_intake(self):
         managed = ManagedMatrix.__new__(ManagedMatrix)
@@ -367,7 +411,7 @@ class ManagedTests(unittest.TestCase):
                       "content": {**message["content"], "org.agentteams.coordination": {"id": "signed"}}}
             with patch("task_coordination.notification", return_value={"text": "Task assignment", "session_id": "coordination-task:T:assign"}) as verified:
                 self.assertEqual(matrix.classify(room, packet), ("task_notification", "T"))
-                verified.assert_called_once()
+                self.assertEqual(verified.call_args.kwargs["event_id"], "$old")
             typed = {**packet, "type": "org.agentteams.coordination"}
             with patch("task_coordination.notification", return_value={"text": "Plan the admitted task", "session_id": "coordination-handoff:signed"}):
                 self.assertEqual(matrix.classify(room, typed), ("message", None))
