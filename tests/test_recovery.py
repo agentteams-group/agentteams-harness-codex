@@ -82,7 +82,7 @@ class RecoveryTests(unittest.TestCase):
         event = {"room_id": "!task:test", "event_id": "$source", "recovery": {"task_id": "t1"}}
         record = {"event": event, "status": "completed", "thread_id": thread}
         self.bridge.journal.data["events"]["$source"] = record
-        self.bridge.managed.remember_room_thread(record, self.view)
+        self.bridge.managed.remember_room_thread(record)
         self.bridge.journal.save()
         native = SimpleNamespace(controller_json=Mock(), dispatched_receipts=Mock(return_value=[]))
         with patch('agentteams_codex.bridge.common', return_value=native), patch('agentteams_codex.bridge.Client') as factory:
@@ -107,7 +107,7 @@ class RecoveryTests(unittest.TestCase):
             self.bridge.journal = Journal(self.bridge.journal.path)
             self.bridge.flush_handoff_context()
             self.assertEqual(client.request.call_count, 2)
-            self.assertEqual(self.bridge.managed.room_thread({"room_id": "!task:test"}, self.view), thread)
+            self.assertEqual(self.bridge.managed.room_thread({"room_id": "!task:test"}), thread)
 
     def test_late_assignment_initializes_task_server_context_without_model_turn(self):
         from agentteams_codex.task_protocol import CONTEXT_ENV

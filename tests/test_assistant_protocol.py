@@ -206,7 +206,8 @@ class AssistantProtocolTest(TestCase):
             matrix.decode = actionable_events
             matrix.bridge = Mock(user_id=f.own, agent_ids=set(), rooms={f.room: "personal"},
                 config={"matrix": {"transport": {"dm": {"policy": "allowlist", "allowFrom": ["@admin:test"]}}}})
-            raw = {"event_id": "$reminder", "type": "m.room.message", "sender": f.own, "content": f.content()}
+            raw = {"event_id": "$assistant", "type": "m.room.message", "sender": f.own, "content": f.content()}
+            self.assertIsNone(matrix.classify(f.room, {**raw, "event_id": "$superseded"}))
             self.assertEqual(matrix.classify(f.room, raw), ("message", None))
             event = matrix.event(f.room, raw)
             self.assertEqual(event["body"], f.text)

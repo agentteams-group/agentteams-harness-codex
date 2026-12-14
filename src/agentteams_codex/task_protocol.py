@@ -61,12 +61,23 @@ def prepare_turn(plugin, role, event, call=None):
     facts = []
     if context.get("fact"):
         facts.append(context["fact"] + "\n" + json.dumps(common(plugin, "task_context").model_context(context["context"]), ensure_ascii=False))
-    if context["sources"]:
-        facts.append("[Task input references]\n" + json.dumps([
-            {key: source[key] for key in ("inputId", "eventId")} for source in context["sources"]]))
     output = (context.get("context") or {}).get("outputDirectory")
     # Directory validation and Task identity belong to common.prepare_event.
     return context, "\n\n".join(facts), Path(output) if output else None
+
+
+def creation_hint(context):
+    """Source bindings belong to this turn, not the resumed thread's developer prompt."""
+    sources = context.get("sources")
+    if not sources or context.get("role") not in {"leader", "manager", "team_leader"}:
+        return ""
+    if len(sources) == 1:
+        return ("For task create, the framework binds this message automatically. "
+                "Omit inputId and relatedInputIds. Never reuse earlier turns' references.\n")
+    refs = [{key: source[key] for key in ("inputId", "eventId")} for source in sources]
+    return ("For task create, select the original request's inputId only from these current inputs. "
+            "Use relatedInputIds only for amendments to that request.\n"
+            "[Task input references]\n" + json.dumps(refs) + "\n")
 
 
 def task_response(arguments, context, plugin, *, scope=None, barrier=None):

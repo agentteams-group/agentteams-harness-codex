@@ -43,6 +43,8 @@ jobs:
             codex-harness-test -ec '/opt/venv/bin/python3 -m pip install --target /tmp/test-deps "pytest>=9,<10"; PYTHONPATH=/tmp/test-deps:$PYTHONPATH /opt/venv/bin/python3 -m pytest /tests -v'
           docker run --rm --entrypoint /opt/venv/bin/python3 -v "${{ github.workspace }}/harness/tests:/tests:ro" \
             codex-harness-test /tests/native_input_smoke.py
+          docker run --rm --network none --entrypoint /opt/venv/bin/python3 -v "${{ github.workspace }}/harness/tests:/tests:ro" \
+            codex-harness-test /tests/native_context_smoke.py
           for decision in allow deny; do
             docker run --rm --network none --entrypoint /opt/venv/bin/python3 -v "${{ github.workspace }}/harness/tests:/tests:ro" \
               codex-harness-test /tests/native_tool_smoke.py "$decision"

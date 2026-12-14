@@ -236,6 +236,9 @@ class ToolProgress:
                 del self.text_streams[identity]
                 if stream["event_id"]:
                     self._finish_reasoning(identity, stream, kind=kind)
+        for identity, call in self.calls.items():
+            if call["item"].get("type") == "contextCompaction" and not call.get("settled"):
+                self.update("item/completed", {"type": "contextCompaction", "id": identity, "status": "failed"})
         if silent and not self.leader_intake:
             return
         if self.leader_intake and self.stream_answer and kind == "quiet" and not silent and not self.preview_sent and answer:
@@ -289,7 +292,7 @@ class ToolProgress:
             text = "" if self.background and not stream["parts"] else progress_text("\n\n".join(item.get("summary") or []))
             self._finish_reasoning(identity, stream or self._text_stream("summary", supplement), text)
             return
-        if self.background:
+        if self.background and kind != "contextCompaction":
             if not (self.leader_intake and self.stream_answer and kind == "mcpToolCall" and identity):
                 return
             # Only surface public operations, never arbitrary background tools or their arguments.
@@ -313,13 +316,19 @@ class ToolProgress:
                 self._publish(("summary", identity), content,
                     f"codex:{self.event['event_id']}:{self.run_id}:summary:{identity}")
             return
-        if kind not in {'commandExecution', 'mcpToolCall', 'fileChange'} or not identity:
+        if kind not in {'commandExecution', 'mcpToolCall', 'fileChange', 'contextCompaction'} or not identity:
             return
         if method not in {'item/started', 'item/completed'}:
             return
         now = int(time.time() * 1000)
         call = self.calls.setdefault(identity, {'item': {}, 'supplement': supplement})
         self.native_intro_closed.add(call['supplement'])
+        if kind == "contextCompaction":
+            if call.get("settled"):
+                return
+            call["settled"] = method == "item/completed"
+            item = {"type": kind, "id": identity, "status": "failed" if item.get("error")
+                    or item.get("status") == "failed" else "completed"}
         call['item'].update(item)
         item = call['item']
         if method == 'item/started':
@@ -327,7 +336,9 @@ class ToolProgress:
                 return
             call['started_at'] = now
             call['started_ns'] = observed_ns
-        if kind == 'commandExecution':
+        if kind == "contextCompaction":
+            name, arguments, result = "context_compaction", {}, None
+        elif kind == 'commandExecution':
             name = 'execute_command'
             arguments = {key: item[key] for key in ('command', 'cwd') if key in item}
             result = {key: item[key] for key in ('exitCode', 'processId') if key in item}
@@ -348,7 +359,7 @@ class ToolProgress:
                 status = 'failed'
             elif item.get('status') == 'completed' and (kind != 'commandExecution' or item.get('exitCode') == 0):
                 status = 'succeeded'
-        if self.leader_intake:
+        if self.leader_intake and kind != "contextCompaction":
             if name == "teamharness.task":
                 arguments = {"action": "create"}
             else:

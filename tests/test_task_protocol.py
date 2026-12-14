@@ -54,7 +54,8 @@ def test_untrusted_message_body_cannot_select_a_task_scope(tmp_path):
     creation = Mock(return_value=sources)
     modules = {'task_receipt': SimpleNamespace(creation_sources=creation), 'task_cli': SimpleNamespace(run=Mock())}
     with patch.object(task_protocol, 'common', side_effect=lambda _, name: modules[name]):
-        context, _, cwd = task_protocol.prepare_turn(tmp_path, 'manager', event)
+        context, facts, cwd = task_protocol.prepare_turn(tmp_path, 'manager', event)
+    assert 'input-one' not in facts
     assert cwd is None
     assert 'execution' not in context
     assert context['sources'] == sources
@@ -392,3 +393,17 @@ def test_failed_leader_creation_cannot_fall_back_to_message_dispatch(tmp_path, m
     tools.call_tool.assert_not_called()
     assert "Task" in replies[1]["error"]["message"]
     assert cli.invoke.call_count == 2
+
+
+def test_current_turn_binding_uses_only_authoritative_live_sources():
+    a = {'inputId': 'input-one', 'eventId': '$one', 'userId': '@me:test'}
+    b = {'inputId': 'input-two', 'eventId': '$two', 'userId': '@me:test'}
+    context = {'role': 'leader', 'sources': [a, b]}
+    hint = task_protocol.creation_hint(context)
+    assert 'input-one' in hint and '$one' in hint and 'input-two' in hint and '$two' in hint
+    assert '@me:test' not in hint
+    context['sources'] = [b]
+    hint = task_protocol.creation_hint(context)
+    assert 'Omit inputId and relatedInputIds' in hint and 'input-' not in hint
+    assert not task_protocol.creation_hint({'role': 'manager', 'sources': []})
+    assert not task_protocol.creation_hint({'role': 'worker', 'sources': [b]})

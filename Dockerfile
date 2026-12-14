@@ -58,6 +58,13 @@ RUN python3 -m venv /opt/venv && /opt/venv/bin/pip install --no-cache-dir /opt/a
 COPY scripts/entrypoint.sh /opt/agentteams/entrypoint.sh
 COPY scripts/agent-tools-path.sh /etc/profile.d/agent-tools-path.sh
 RUN chmod +x /opt/agentteams/entrypoint.sh
+# Package the same skill scanner as the QwenPaw Manager without its agent runtime.
+RUN /opt/venv/bin/pip install --no-cache-dir --no-deps python-dotenv==1.2.1 \
+    && /opt/venv/bin/pip download --no-cache-dir --no-deps --only-binary=:all: -d /tmp/skill-scan qwenpaw==2.2.2.post1 \
+    && echo "5ac4b86940870edb76c29ba4fdcbf9f144693d74ac0dbcc221ef60c85adfdee7  /tmp/skill-scan/qwenpaw-2.2.2.post1-py3-none-any.whl" | sha256sum -c - \
+    && /opt/venv/bin/python -c 'import glob,sysconfig,zipfile; z=zipfile.ZipFile(glob.glob("/tmp/skill-scan/*.whl")[0]); z.extractall(sysconfig.get_paths()["purelib"], [f for f in z.namelist() if f.startswith(("qwenpaw/security/skill_scanner/", "qwenpaw-2.2.2.post1.dist-info/licenses/")) or f in ("qwenpaw/constant.py", "qwenpaw/exceptions.py")])' \
+    && /opt/venv/bin/python -c 'from qwenpaw.security.skill_scanner.scanner import SkillScanner; SkillScanner()' \
+    && rm -rf /tmp/skill-scan
 ENV PYTHONPATH=/opt/agentteams/scripts/lib:/opt/agentteams/transport \
     PATH=/opt/venv/bin:${PATH}
 EXPOSE 8088

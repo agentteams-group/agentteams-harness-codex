@@ -24,7 +24,7 @@ from worker_matrix_state import WorkerMatrix, dispatch_input, matrix_event_key
 
 from .admission import NativeAdmissionBlocked
 from .native_input import commit_source, rollout_digest, rollout_path
-from .task_protocol import InactiveTaskPhase
+from .task_protocol import InactiveTaskPhase, common
 
 
 def turn_slot(event):
@@ -62,9 +62,10 @@ class ManagedMatrix:
 
     def observe(self, payload):
         bridge = self.bridge
-        dm = bridge.config.get("matrix", {}).get("transport", {}).get("dm") or {}
+        dm = ((bridge.config.get("matrix") or {}).get("transport") or {}).get("dm") or {}
         direct_senders = set(dm.get("allowFrom") or []) if dm.get("policy") != "disabled" else set()
-        bridge.join_invites(payload, bridge.agent_ids | direct_senders | {bridge.config.get("team", {}).get("admin", {}).get("matrixUserId", "")})
+        admin = (bridge.config.get("team") or {}).get("admin") or {}
+        bridge.join_invites(payload, bridge.agent_ids | direct_senders | {admin.get("matrixUserId", "")})
         joined = self.refresh_membership()
         for room, data in payload.get("rooms", {}).get("join", {}).items():
             if room not in joined:
@@ -78,17 +79,33 @@ class ManagedMatrix:
         if room not in self.joined:
             return None
         bridge = self.bridge
-        policy = bridge.config.get("desired", {}).get("channelPolicy", {})
+        policy = (bridge.config.get("desired") or {}).get("channelPolicy") or {}
         # Runtime refresh only reloads configured rooms. A verified joined Task
         # room remains a group even when absent from that refreshed projection.
         personal = bridge.rooms.setdefault(room, "team") == "personal"
         deny_key = "dmDenyExtra" if personal else "groupDenyExtra"
         domain = os.environ["AGENTTEAMS_MATRIX_DOMAIN"]
         denied = {value if value == "*" or (value.startswith("@") and ":" in value)
-                  else f"@{value.lstrip('@')}:{domain}" for value in policy.get(deny_key, [])}
+                  else f"@{value.lstrip('@')}:{domain}" for value in policy.get(deny_key) or []}
         if "*" in denied or raw.get("sender") in denied:
             return None
-        transport = bridge.config.get("matrix", {}).get("transport", {})
+        content = raw.get("content") or {}
+        if "org.agentteams.coordination" in content:
+            # Pinned transport decoders may not compare the native ID. A retry
+            # must not re-admit a previous delivery of the same logical event.
+            from task_coordination import notification
+            if (raw.get("unsigned") or {}).get("redacted_because"):
+                return None
+            try:
+                packet = notification(content, room, raw["sender"], bridge.user_id, event_id=raw["event_id"])
+            except ValueError:
+                return None
+            return {"room_id": room, "sender": raw["sender"], "event_id": raw["event_id"],
+                    "body": packet["text"], "kind": "text", "coordination_session": packet["session_id"],
+                    "_task_protocol_meta": {**packet.get("meta", {}), "otel_carrier": content.get("com.agentteams.trace", {})}}
+        if raw.get("type") == "org.agentteams.coordination":
+            return None
+        transport = (bridge.config.get("matrix") or {}).get("transport") or {}
         dm = transport.get("dm") or {}
         sender_policy = dm.get("policy") if personal else transport.get("groupPolicy")
         allow = (dm.get("allowFrom") if personal else transport.get("groupAllowFrom")) or []
@@ -321,12 +338,12 @@ class ManagedMatrix:
                 not (event.get("coordination_session") or event.get("_task_protocol_meta")) or
                 meta.get("kind") in {"handoff", "task_assigned", "task_submitted", "main_task_ready"})
 
-    def room_thread(self, event, view):
+    def room_thread(self, event):
         if not self.room_conversation(event):
             return None
         data = self.bridge.journal.data
         binding = data.get("room_threads", {}).get(event["room_id"])
-        if not binding or binding["owner"] != self.bridge.user_id or binding["config"] != view["config_generation"]:
+        if not binding or binding["owner"] != self.bridge.user_id:
             return None
         previous = data["events"].get(binding["event_id"])
         if not previous or previous["status"] != "completed" or previous["event"]["room_id"] != event["room_id"]:
@@ -335,14 +352,14 @@ class ManagedMatrix:
         if binding["digest"] and rollout_digest(self.bridge.home, thread) == binding["digest"]:
             return thread
 
-    def remember_room_thread(self, record, view):
+    def remember_room_thread(self, record):
         event = record["event"]
         if not self.room_conversation(event) or record.get("stopped"):
             return
         digest = rollout_digest(self.bridge.home, record.get("thread_id"))
         if digest:
             self.bridge.journal.data.setdefault("room_threads", {})[event["room_id"]] = {
-                "owner": self.bridge.user_id, "config": view["config_generation"],
+                "owner": self.bridge.user_id,
                 "event_id": event["event_id"], "digest": digest}
 
     def task_room_session(self, room):
@@ -392,7 +409,7 @@ class ManagedMatrix:
             # the last settled conversation without reusing its execution.
             fresh = not view.get("cache") and not claim["execution"].get("checkpoint")
             if fresh:
-                current["thread_id"] = self.room_thread(event, view)
+                current["thread_id"] = self.room_thread(event)
                 current["room_continuation"] = bool(current["thread_id"])
             if not event.get("coordination_session") and not event.get("_task_protocol_meta"):
                 session = self.task_room_session(event["room_id"])
@@ -448,7 +465,7 @@ class ManagedMatrix:
                     record["status"] = "completed"
                     self.bridge.journal.save()
                     return
-                self.remember_room_thread(record, view)
+                self.remember_room_thread(record)
                 if answer.strip() in {"", "NO_REPLY"}:
                     claim = matrix.message_save_reply(identity, "NO_REPLY")
                 else:
@@ -456,12 +473,22 @@ class ManagedMatrix:
                     claim = self.save_outputs(identity, event, answer, outputs, workspace=workspace)
         if claim["recovery"] != "deliver":
             return
-        if (event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {}).get("kind") == "assistant_digest":
+        notification = (event.get("_task_protocol_meta") or {}).get("teamharness_coordination") or {}
+        if notification.get("kind") == "assistant_digest":
             matrix.message_cancel(identity)
             record["status"] = "completed"
             self.bridge.journal.save()
             return
         if record.get("task_presentation") == "" or claim["saved_result"].strip() == "NO_REPLY":
+            # Retire a silent closure only after the Controller settles it or
+            # schedules a bounded retry for this exact native delivery.
+            if (notification.get("kind") == "main_task_ready" and notification.get("id")
+                    and record.get("task_presentation") is None):
+                result = common(self.bridge.plugin, "task_native").invoke({
+                    "operation": "admit_event", "action": "retry",
+                    "eventId": notification["id"], "nativeEventId": event["event_id"]})
+                if not any(result.get(k) is True for k in ("settled", "retry_queued", "reused", "replaced", "failed")):
+                    raise RecoveryUnavailable("Task closure has no confirmed disposition")
             # The canonical receipt stays in durable execution/native history.
             # A silent control phase produces no Matrix chat event at all.
             matrix.message_complete(identity)
