@@ -148,6 +148,31 @@ class ManagedTests(unittest.TestCase):
         progress.finish("quiet")
         wire.send_content.assert_not_called()
 
+    def test_handoff_without_native_plan_defers_to_controller_not_model_text(self):
+        for answer in ("[Task system receipt] Plan saved", "NO_REPLY"):
+            with self.subTest(answer=answer), patch("agentteams_codex.managed_matrix.common") as common:
+                managed = ManagedMatrix.__new__(ManagedMatrix)
+                managed.bridge = Mock()
+                managed.matrix = Mock()
+                managed.matrix.message.return_value = {"recovery": "deliver"}
+                managed.matrix.message_claim.return_value = {
+                    "recovery": "deliver", "identity": {}, "saved_result": answer}
+                event = {"shared_key": "key", "event_id": "$handoff", "room_id": "!team:test",
+                         "_task_protocol_meta": {"teamharness_coordination": {"id": "a" * 32, "kind": "handoff"}}}
+                common.return_value.invoke.return_value = {"active": True}
+                with self.assertRaises(RecoveryUnavailable):
+                    managed.message_turn({"event": event})
+                managed.matrix.message_complete.assert_not_called()
+                common.return_value.invoke.return_value = {"retry_queued": True}
+                managed.message_turn({"event": event})
+                common.return_value.invoke.assert_called_with({
+                    "operation": "admit_event", "action": "retry",
+                    "eventId": "a" * 32, "nativeEventId": "$handoff"})
+                managed.matrix.message_complete.assert_called_once()
+                common.reset_mock()
+                managed.message_turn({"event": event, "task_presentation": ""})
+                common.assert_not_called()
+
     def test_silent_leader_without_completion_requests_phase_retry(self):
         managed = ManagedMatrix.__new__(ManagedMatrix)
         managed.bridge = Mock()

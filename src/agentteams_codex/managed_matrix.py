@@ -479,16 +479,18 @@ class ManagedMatrix:
             record["status"] = "completed"
             self.bridge.journal.save()
             return
-        if record.get("task_presentation") == "" or claim["saved_result"].strip() == "NO_REPLY":
-            # Retire a silent closure only after the Controller settles it or
-            # schedules a bounded retry for this exact native delivery.
-            if (notification.get("kind") == "main_task_ready" and notification.get("id")
-                    and record.get("task_presentation") is None):
+        # A model can describe a plan without calling the planning tool.
+        # Only the Controller can confirm the plan or retry this delivery.
+        missing_receipt = notification.get("id") and record.get("task_presentation") is None
+        unconfirmed_handoff = (missing_receipt and notification.get("kind") == "handoff"
+                               and not record.get("native_admission_failed"))
+        if unconfirmed_handoff or record.get("task_presentation") == "" or claim["saved_result"].strip() == "NO_REPLY":
+            if unconfirmed_handoff or (missing_receipt and notification.get("kind") == "main_task_ready"):
                 result = common(self.bridge.plugin, "task_native").invoke({
                     "operation": "admit_event", "action": "retry",
                     "eventId": notification["id"], "nativeEventId": event["event_id"]})
                 if not any(result.get(k) is True for k in ("settled", "retry_queued", "reused", "replaced", "failed")):
-                    raise RecoveryUnavailable("Task closure has no confirmed disposition")
+                    raise RecoveryUnavailable("Task phase has no confirmed disposition")
             # The canonical receipt stays in durable execution/native history.
             # A silent control phase produces no Matrix chat event at all.
             matrix.message_complete(identity)
