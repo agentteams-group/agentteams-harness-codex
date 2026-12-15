@@ -224,7 +224,7 @@ class ManagedMatrix:
                 return None
             # The current request's exact saved result is authoritative.
             # Retrying its delivery never replays a slash command or tool.
-            if cp.get("delivery") != "pending" and self.control(event):
+            if not item.get("promoted_for") and cp.get("delivery") != "pending" and self.control(event):
                 return None
         return event
 
