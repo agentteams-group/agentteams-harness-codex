@@ -227,7 +227,7 @@ class ToolProgress:
         if not summary and stream["parts"]:
             summary = self._stream_body(stream)
         if not summary and stream["event_id"]:
-            summary = {"quiet": "推理已结束", "cancelled": "推理已停止", "failed": "推理已中断"}[kind]
+            summary = {"completed": "推理已结束", "quiet": "推理已结束", "cancelled": "推理已停止", "failed": "推理已中断"}[kind]
         self._publish_text(identity, stream, summary, final=True)
 
     def finish(self, kind, *, silent=False, answer=""):
@@ -242,23 +242,23 @@ class ToolProgress:
                 self.update("item/completed", {"type": "contextCompaction", "id": identity, "status": "failed"})
         if silent and not self.leader_intake:
             return
-        if self.leader_intake and self.stream_answer and kind == "quiet" and not silent and not self.preview_sent and answer:
+        if self.leader_intake and self.stream_answer and kind in {"completed", "quiet"} and not silent and not self.preview_sent and answer:
             # Short or untyped answers may settle before the first flush.
             # Preview the confirmed answer before the native snapshot and durable send.
             self.preview(answer)
         if self.background:
             # A durable reply closes the run. Otherwise close any visible progress here.
-            if kind == "quiet" and not silent:
+            if kind in {"completed", "quiet"} and not silent:
                 return
             if not self.preview_sent and not any(call.get("event_id") for call in self.calls.values()):
                 return
         for content, transaction in (self.pending or {}).values():
             self.matrix.send_content(self.event["room_id"], content, transaction)
-        text = {"quiet": "本轮已结束", "cancelled": "本轮已停止", "failed": "本轮执行已中断，请核查失败记录"}[kind]
+        text = {"completed": "已完成", "quiet": "本轮已结束", "cancelled": "本轮已停止", "failed": "本轮执行已中断，请核查失败记录"}[kind]
         supplement = self.supplements[-1][1] if self.supplements else None
         self.matrix.send_content(self.event["room_id"], {
             "msgtype": "m.notice", "body": text, "org.agentteams.progress_only": True,
-            "org.agentteams.run": self._run([{"type": "error", "payload": {"kind": kind}, "message": text}], supplement),
+            "org.agentteams.run": self._run([{"type": "end", "kind": kind, "title": text}], supplement),
         }, f"codex:{self.event['event_id']}:{self.run_id}:end:{kind}")
 
     def update(self, method, item, *, received_ns=None):

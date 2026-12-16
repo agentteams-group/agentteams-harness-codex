@@ -117,8 +117,10 @@ class ToolProgressTests(unittest.TestCase):
         progress.update("item/started", item, received_ns=1_000_000_000)
         progress.update("item/completed", {**item, "status": "completed", "exitCode": 0}, received_ns=1_021_000_000)
         self.matrix.send_content.assert_not_called()
-        progress.finish("quiet")
+        progress.finish("completed")
         self.assertEqual(self.matrix.send_content.call_count, 2)
+        self.assertEqual(self.content(1)["org.agentteams.run"]["blocks"],
+                         [{"type": "end", "kind": "completed", "title": "已完成"}])
         block = self.content(0)["org.agentteams.run"]["blocks"][0]
         self.assertEqual(block["status"], "succeeded")
         self.assertEqual(block["finished_at"] - block["started_at"], 21)
@@ -451,7 +453,7 @@ class ToolProgressTests(unittest.TestCase):
         progress.add_text_delta("item/agentMessage/delta", {"itemId": "answer", "delta": "PUBLIC_REPLY\n结果"})
         progress.flush_text(now_ns=10**20)
         progress.finish("failed")
-        self.assertEqual(self.content()["org.agentteams.run"]["blocks"][0]["payload"]["kind"], "failed")
+        self.assertEqual(self.content()["org.agentteams.run"]["blocks"][0]["kind"], "failed")
 
     def test_leader_sends_short_marked_progress_before_the_first_tool(self):
         progress = ToolProgress(self.matrix, {**self.event, "leader_intake": {"eligible": True}},
@@ -483,7 +485,7 @@ class ToolProgressTests(unittest.TestCase):
                 self.assertEqual(block["arguments"], {"action": "create"})
         self.assertNotIn("secret", str(self.matrix.send_content.call_args_list))
         progress.finish("quiet", silent=True)
-        self.assertEqual(self.content()["org.agentteams.run"]["blocks"][0]["payload"]["kind"], "quiet")
+        self.assertEqual(self.content()["org.agentteams.run"]["blocks"][0]["kind"], "quiet")
 
     def test_leader_keeps_undecided_and_quiet_output_private(self):
         event = {**self.event, "leader_intake": {"eligible": True}}
