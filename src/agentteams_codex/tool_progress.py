@@ -63,6 +63,7 @@ class ToolProgress:
     def __init__(self, matrix, event, run_id, *, defer=False, stream_answer=False):
         self.matrix, self.event, self.run_id = matrix, event, run_id
         self.calls = {}
+        self.subagents = {}
         self.supplements = []
         self.acknowledgements = {}
         self.native_intro_closed = set()
@@ -76,6 +77,59 @@ class ToolProgress:
         self.digest = ((event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {})
                        .get("kind") == "assistant_digest")
         self.background = self.leader_intake or self.digest
+
+    def note_subagent(self, thread, parent):
+        identity, nickname = thread.get("id"), thread.get("agentNickname")
+        if thread.get("parentThreadId") != parent or not isinstance(identity, str) or not identity:
+            return
+        if isinstance(nickname, str) and nickname.strip():
+            self.subagents.setdefault(identity, {})["name"] = progress_text(nickname.strip())[:48]
+
+    def load_subagent_names(self, client, parent, item):
+        if self.background:
+            return
+        for identity in (item.get("receiverThreadIds") or [])[:8]:
+            if not isinstance(identity, str) or not identity or self.subagents.get(identity, {}).get("name"):
+                continue
+            try:
+                thread = client.request("thread/read", {"threadId": identity, "includeTurns": False},
+                                        timeout=0.5).get("thread", {})
+            except (TimeoutError, RuntimeError, OSError):
+                continue
+            if thread.get("id") == identity:
+                self.note_subagent(thread, parent)
+
+    def _subagent_details(self, item):
+        receivers = item.get("receiverThreadIds") or []
+        states = item.get("agentsStates") or {}
+        prompt = item.get("prompt")
+        task = ""
+        if item.get("tool") in {"spawnAgent", "sendInput"} and isinstance(prompt, str):
+            task = next((line.strip() for line in progress_text(prompt).splitlines() if line.strip()), "")[:120]
+        rows = []
+        for identity in (receivers or list(states))[:8]:
+            agent = self.subagents.get(identity, {}).copy()
+            if task and item.get("status") == "completed":
+                self.subagents.setdefault(identity, {})["task"] = task
+            if task:
+                agent["task"] = task
+            state = (states.get(identity) or {}).get("status")
+            if state in COLLAB_STATUSES:
+                agent["status"] = state
+            if agent:
+                rows.append(agent)
+        names = [agent["name"] for agent in rows if "name" in agent]
+        title = "、".join(names)
+        if len(receivers) <= 1:
+            title = " · ".join(filter(None, (title, rows[0].get("task") if rows else task)))
+        arguments = {"agent_count": len(receivers)} if receivers else {}
+        if title:
+            arguments["target"] = title
+        statuses = [state["status"] for state in states.values() if state and state.get("status") in COLLAB_STATUSES]
+        result = {"agent_statuses": statuses} if statuses else {}
+        if any("name" in row or "task" in row for row in rows):
+            result["agents"] = rows
+        return arguments, result or None
 
     def _publish(self, key, content, transaction):
         if self.pending is not None:
@@ -353,11 +407,7 @@ class ToolProgress:
             name, arguments, result = "context_compaction", {}, None
         elif kind == "collabAgentToolCall":
             name = COLLAB_TOOLS.get(item.get("tool"), "subagent")
-            receivers = item.get("receiverThreadIds") or []
-            arguments = {"agent_count": len(receivers)} if receivers else {}
-            statuses = [state["status"] for state in (item.get("agentsStates") or {}).values()
-                        if state and state.get("status") in COLLAB_STATUSES]
-            result = {"agent_statuses": statuses} if statuses else None
+            arguments, result = self._subagent_details(item)
         elif kind == 'commandExecution':
             name = 'execute_command'
             arguments = {key: item[key] for key in ('command', 'cwd') if key in item}
