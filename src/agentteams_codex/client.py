@@ -246,6 +246,10 @@ def collect_answer(answers, item, *, allow_empty=False):
 def final_answer(answers, *, allow_empty=False):
     if answers and answers[-1].strip() == "NO_REPLY":
         return "NO_REPLY"
+    # A marked final item supersedes any pre-tool narration.
+    if answers and answers[-1].strip().partition("\n")[0].strip() == "PUBLIC_REPLY":
+        from leader_room_input import leader_result
+        return leader_result(answers[-1])
     answer = "\n".join(filter(None, answers))
     return answer if allow_empty or answer.strip() else "Codex completed the task."
 

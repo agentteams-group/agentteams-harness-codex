@@ -61,6 +61,18 @@ class ClientTests(unittest.TestCase):
             self.assertGreater(event["_agentteams_received_ns"], 0)
         self.assertIsInstance(client.messages.get_nowait(), CodexError)
 
+    def test_recovered_public_reply_excludes_pre_tool_narration(self):
+        items = [
+            {"type": "userMessage", "text": "[AgentTeams event $tag]"},
+            {"type": "agentMessage", "text": "I will check."},
+            {"type": "commandExecution", "status": "completed"},
+            {"type": "agentMessage", "text": "PUBLIC_REPLY\nDone."},
+        ]
+        thread = {"turns": [{"status": "completed", "items": items}]}
+        self.assertEqual(completed_answer(thread, "$tag"), "Done.")
+        items[-1]["text"] = "A literal PUBLIC_REPLY example."
+        self.assertIn("A literal PUBLIC_REPLY example.", completed_answer(thread, "$tag"))
+
     def test_recovery_preserves_empty_final_for_an_optional_reply(self):
         thread = {"turns": [{"status": "completed", "items": [
             {"type": "userMessage", "content": [{"type": "text", "text": "[AgentTeams event $auto]"}]},
