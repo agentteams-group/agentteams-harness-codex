@@ -167,7 +167,8 @@ class ToolProgress:
 
     def _stream_body(self, stream, text=None):
         body = text or "\n\n".join(value for _, value in sorted(stream["parts"].items()))
-        if self.leader_intake and stream["kind"] == "answer":
+        if stream["kind"] == "answer" and (self.leader_intake or "PUBLIC_REPLY".startswith(body.strip())
+                                           or body.strip().partition("\n")[0].strip() == "PUBLIC_REPLY"):
             # Native final answers can stream without a delivery marker.
             # Untyped items could still be pre-tool narration.
             from leader_room_input import leader_result

@@ -291,6 +291,16 @@ class ToolProgressTests(unittest.TestCase):
         self.assertEqual(self.content()["m.new_content"]["body"], "Canonical summary.")
         self.assertNotIn("private raw reasoning", str(self.matrix.send_content.call_args_list))
 
+    def test_normal_reply_hides_split_public_header(self):
+        progress = ToolProgress(self.matrix, self.event, "chat", stream_answer=True)
+        progress.update("item/started", {"type": "agentMessage", "id": "answer", "phase": None})
+        progress.add_text_delta("item/agentMessage/delta", {"itemId": "answer", "delta": "PUBLIC_"}, received_ns=10)
+        progress.flush_text(now_ns=500_000_010)
+        self.matrix.send_content.assert_not_called()
+        progress.add_text_delta("item/agentMessage/delta", {"itemId": "answer", "delta": "REPLY\nDone."}, received_ns=600_000_000)
+        progress.flush_text(now_ns=1_100_000_000)
+        self.assertEqual(self.content()["body"], "Done.")
+
     def test_reply_preview_streams_normal_text_and_suppresses_silent_turns(self):
         progress = ToolProgress(self.matrix, self.event, "chat", stream_answer=True)
         progress.update("item/started", {"type": "agentMessage", "id": "answer", "phase": None})
