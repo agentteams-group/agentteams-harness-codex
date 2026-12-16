@@ -185,10 +185,11 @@ class ManagedMatrix:
         failures = dict(failures)
         self.degraded_history_rooms = {room for room, coverage in state["rooms"].items()
                                        if coverage.get("gaps") and not history_blocking(snapshot, room)}
+        cached = self.matrix.read_batch(state["pending"]) if snapshot.get("input_batch") is True else {}
         for key in state["pending"]:
             item = None
             try:
-                item = self.matrix.input(key)
+                item = cached[key] if key in cached else self.matrix.input(key)
                 if not item:
                     raise RecoveryConflict("Missing retained Matrix input")
                 event = self.pending_event(snapshot, key, item)
