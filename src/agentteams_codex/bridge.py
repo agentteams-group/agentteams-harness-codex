@@ -1334,7 +1334,11 @@ class Bridge:
                     image,
                 )
                 record["turn_id"] = turn["id"]
-                self.checkpoint_input(client, thread_id, turn["id"], record)
+                try:
+                    if direct:
+                        self.execution_status(event, "running")
+                finally:
+                    self.checkpoint_input(client, thread_id, turn["id"], record)
             except Exception:
                 if group:
                     group.close("failed")
@@ -1351,8 +1355,6 @@ class Bridge:
             direct_steers = {}
             advertise_task = bool(task_identity and not direct and find_spec("group_matrix"))
             next_task_advertisement = 0.0
-            if direct:
-                self.execution_status(event, "running")
             terminal = None
             self.journal.save()
             answers = []
