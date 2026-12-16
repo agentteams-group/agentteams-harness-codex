@@ -636,7 +636,10 @@ class StateTests(unittest.TestCase):
     def test_managed_group_closes_when_native_start_fails(self):
         self.exercise_advertised_controls(start_failure=True)
 
-    def exercise_advertised_controls(self, task=None, steer_error=None, start_failure=False):
+    def test_direct_progress_follows_native_start_before_checkpoint_upload(self):
+        self.exercise_advertised_controls(direct=True)
+
+    def exercise_advertised_controls(self, task=None, steer_error=None, start_failure=False, direct=False):
         from group_matrix import GroupRun
 
         with tempfile.TemporaryDirectory() as temporary:
@@ -649,7 +652,7 @@ class StateTests(unittest.TestCase):
             bridge.journal = Journal(Path(temporary) / "journal.json")
             bridge.config_lock, bridge.stop = threading.RLock(), threading.Event()
             bridge.room_turns, bridge.matrix = {}, Mock()
-            bridge.direct_member = Mock(return_value=False)
+            bridge.direct_member = Mock(return_value=direct)
             event = {"event_id": "$original", "room_id": "!team:test", "sender": "@human:test", "body": "original",
                      "kind": "text", "message_execution": {"event_key": "source", "generation": 1}, "thread_id": None}
             if task:
@@ -679,6 +682,17 @@ class StateTests(unittest.TestCase):
                 client.next_event.return_value = {"method": "turn/completed", "params": {
                     "turn": {"id": "turn-1", "status": "interrupted"}}}
                 record = {"status": "queued"}
+                if direct:
+                    bridge.execution_status = Mock()
+                    def checkpoint(*args):
+                        client.start.assert_called_once()
+                        bridge.execution_status.assert_called_once_with(event, "running")
+                        raise RuntimeError("checkpoint failed")
+                    bridge.checkpoint_input = checkpoint
+                    with self.assertRaisesRegex(RuntimeError, "checkpoint failed"):
+                        bridge.run_turn(event, record)
+                    advertise.assert_not_called()
+                    return
                 if start_failure:
                     client.start.side_effect = RuntimeError("native startup failed")
                     with self.assertRaisesRegex(RuntimeError, "native startup failed"):
