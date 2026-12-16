@@ -27,7 +27,7 @@ def test_ended_progress_has_same_run_and_idempotent_terminal_marker():
     room, content, transaction = matrix.send_content.call_args.args
     assert room == '!task:test'
     assert content['org.agentteams.run']['run_id'] == progress.run_id
-    assert content['org.agentteams.run']['blocks'][0]['payload']['kind'] == 'failed'
+    assert content['org.agentteams.run']['blocks'][0]['kind'] == 'failed'
     assert content['org.agentteams.progress_only'] is True
     progress.finish('failed')
     assert matrix.send_content.call_args.args[2] == transaction

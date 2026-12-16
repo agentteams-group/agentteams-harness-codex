@@ -1411,6 +1411,7 @@ class Bridge:
 
             silent = False
             leader_answer = ""
+            replied = False
             try:
                 while not self.stop.is_set():
                     if next_typing_update is not None and time.monotonic() >= next_typing_update:
@@ -1710,13 +1711,16 @@ class Bridge:
                                 record["task_presentation"] = presentation
                                 self.journal.save()
                                 self.finish_task_delivery(client, event, record, native_scope, thread_id)
-                                return native_scope.reply()
+                                answer = native_scope.reply()
+                                replied = bool(answer and answer.strip() not in {"", "NO_REPLY"})
+                                return answer
                             answer = final_answer(answers, allow_empty=allow_empty_reply)
                             if event.get("leader_intake"):
                                 from leader_room_input import leader_result
                                 answer = leader_result(answer, allow_unmarked=True)
                                 leader_answer = answer
-                            silent = not task_identity and answer.strip() in {"", "NO_REPLY"}
+                            replied = answer.strip() not in {"", "NO_REPLY"}
+                            silent = not task_identity and not replied
                             return answer
                         if terminal["status"] == "interrupted":
                             record["stopped"] = True
@@ -1756,8 +1760,10 @@ class Bridge:
                 try:
                     if preview_future:
                         preview_future.cancel()
-                    tool_progress.finish("quiet" if state == "completed" else "cancelled" if state == "interrupted" else "failed",
-                                         silent=silent, answer=leader_answer)
+                    kind = "cancelled" if state == "interrupted" else "failed"
+                    if state == "completed":
+                        kind = "completed" if replied else "quiet"
+                    tool_progress.finish(kind, silent=silent, answer=leader_answer)
                 except Exception as error:
                     trace_event("progress.delivery_failed", event_id=event["event_id"], error_type=type(error).__name__)
                 with self.journal.lock:
