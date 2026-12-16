@@ -633,7 +633,10 @@ class StateTests(unittest.TestCase):
     def test_group_rejected_steer_uses_existing_ordinary_message_queue(self):
         self.exercise_advertised_controls(steer_error=RequestRejected("turn already completed"))
 
-    def exercise_advertised_controls(self, task=None, steer_error=None):
+    def test_managed_group_closes_when_native_start_fails(self):
+        self.exercise_advertised_controls(start_failure=True)
+
+    def exercise_advertised_controls(self, task=None, steer_error=None, start_failure=False):
         from group_matrix import GroupRun
 
         with tempfile.TemporaryDirectory() as temporary:
@@ -676,6 +679,13 @@ class StateTests(unittest.TestCase):
                 client.next_event.return_value = {"method": "turn/completed", "params": {
                     "turn": {"id": "turn-1", "status": "interrupted"}}}
                 record = {"status": "queued"}
+                if start_failure:
+                    client.start.side_effect = RuntimeError("native startup failed")
+                    with self.assertRaisesRegex(RuntimeError, "native startup failed"):
+                        bridge.run_turn(event, record)
+                    advertise.assert_called_once()
+                    group.close.assert_called_once_with("failed")
+                    return
                 bridge.run_turn(event, record)
             calls = [call.args for call in client.control.call_args_list]
             self.assertEqual(calls[0][:3], ("turn/steer", "thread-1", "turn-1"))
