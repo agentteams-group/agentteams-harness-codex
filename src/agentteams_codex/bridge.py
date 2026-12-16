@@ -1318,13 +1318,27 @@ class Bridge:
                         return body
             record["status"] = "running"
             self.journal.save()
-            turn = client.start(
-                thread_id,
-                f"[AgentTeams event {event['event_id']}]\nCurrent Matrix session: matrix:{event['room_id']}\nMatrix sender: {event['sender']}\n{message_context}{text}",
-                image,
-            )
-            record["turn_id"] = turn["id"]
-            self.checkpoint_input(client, thread_id, turn["id"], record)
+            direct = self.direct_member(event)
+            record["direct"] = direct
+            group = None
+            if (not direct and event.get("message_execution") and not task_identity and not event.get("leader_intake")
+                    and not automatic_agent_reply
+                    and not event.get("coordination_session") and find_spec("group_matrix")):
+                from group_matrix import GroupRun
+                group = GroupRun.start("codex", event["room_id"], event["sender"], run_id(event),
+                                       steer_media=True, request=lambda *args: self.matrix.request(*args, timeout=5))
+            try:
+                turn = client.start(
+                    thread_id,
+                    f"[AgentTeams event {event['event_id']}]\nCurrent Matrix session: matrix:{event['room_id']}\nMatrix sender: {event['sender']}\n{message_context}{text}",
+                    image,
+                )
+                record["turn_id"] = turn["id"]
+                self.checkpoint_input(client, thread_id, turn["id"], record)
+            except Exception:
+                if group:
+                    group.close("failed")
+                raise
             slot = turn_slot(event)
             room_turn = self.room_turns.setdefault(slot, {
                 "controls": queue.Queue(), "pending_requests": {},
@@ -1332,9 +1346,6 @@ class Bridge:
             })
             controls = room_turn["controls"]
             pending_requests = room_turn["pending_requests"]
-            direct = self.direct_member(event)
-            record["direct"] = direct
-            group = None
             group_stop = None
             group_inputs = []
             direct_steers = {}
@@ -1342,12 +1353,6 @@ class Bridge:
             next_task_advertisement = 0.0
             if direct:
                 self.execution_status(event, "running")
-            elif (event.get("message_execution") and not task_identity and not event.get("leader_intake")
-                    and not automatic_agent_reply
-                    and not event.get("coordination_session") and find_spec("group_matrix")):
-                from group_matrix import GroupRun
-                group = GroupRun.start("codex", event["room_id"], event["sender"], run_id(event),
-                                       steer_media=True, request=lambda *args: self.matrix.request(*args, timeout=5))
             terminal = None
             self.journal.save()
             answers = []
