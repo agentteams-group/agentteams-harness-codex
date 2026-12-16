@@ -61,6 +61,15 @@ class ContextTests(unittest.TestCase):
                 "last_token_usage": {"total_tokens": 42}, "model_context_window": 999}}}))
         self.assertEqual(usage(self.path), {"used_tokens": 100, "window_tokens": 4096})
 
+    def test_fresh_joined_room_has_empty_context_without_compaction(self):
+        self.bridge.config = {"desired":{"model":{"model":"qwen3.6-plus"}}}
+        self.bridge.journal.data["rooms"].clear()
+        self.assertEqual(self.context.request(ROOM,"get"),
+                         dict(status="unavailable",used_tokens=0,window_tokens=258400))
+        self.assertEqual(self.context.request("!other:test","get"),dict(status="unavailable"))
+        self.assertEqual(self.context.request(ROOM,"compact"),dict(status="unavailable"))
+        self.assertFalse(self.context.queued)
+
     def test_isolation_and_queue(self):
         self.assertEqual(self.context.request("!not-joined:test", "compact"), {"status": "unavailable"})
         self.bridge.room_turns[ROOM] = {"thread_id": self.thread, "event": {"room_id": ROOM, "event_id": "$source"}}

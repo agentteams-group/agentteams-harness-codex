@@ -118,6 +118,16 @@ class ChatContext:
         with self.lock:
             thread = self._thread(room)
             if not thread:
+                bridge = self.bridge
+                joined = bridge.managed.joined if bridge.managed else bridge.rooms
+                if action == "get" and room in joined and room not in bridge.journal.data.get("room_threads", {}):
+                    model = (bridge.config.get("desired") or {}).get("model") or {}
+                    window = model.get("contextWindow")
+                    # Pinned Codex uses a 272k window with 95% usable space for this gateway model.
+                    if window is None and model.get("model") == "qwen3.6-plus":
+                        window = 258400
+                    if type(window) is int and window > 0:
+                        return {"status": "unavailable", "used_tokens": 0, "window_tokens": window}
                 return {"status": "unavailable"}
             active = self.bridge.room_turns.get(room)
             job = (self.bridge.running or {}).get(room)
