@@ -86,6 +86,39 @@ class ToolProgressTests(unittest.TestCase):
         self.assertEqual(self.matrix.send_content.call_count, 4)
         self.assertEqual(self.content()["m.new_content"]["org.agentteams.run"]["blocks"][0]["status"], "failed")
 
+    def test_subagent_tools_publish_lifecycle_without_private_thread_data(self):
+        item = {"type": "collabAgentToolCall", "id": "spawn", "tool": "spawnAgent",
+                "status": "inProgress", "prompt": "PRIVATE PROMPT", "senderThreadId": "PRIVATE PARENT"}
+        self.progress.update("item/started", item, received_ns=10)
+        self.progress.update("item/completed", {**item, "status": "completed",
+            "receiverThreadIds": ["PRIVATE CHILD"],
+            "agentsStates": {"PRIVATE CHILD": {"status": "running", "message": "PRIVATE OUTPUT"}}},
+            received_ns=2_000_010)
+        self.assertEqual(self.matrix.send_content.call_count, 2)
+        start = self.content(0)["org.agentteams.run"]["blocks"][0]
+        self.assertEqual((start["tool_name"], start["status"]), ("spawn_agent", "running"))
+        edit = self.content(1)
+        self.assertEqual(edit["m.relates_to"], {"rel_type": "m.replace", "event_id": "$tool"})
+        end = edit["m.new_content"]["org.agentteams.run"]["blocks"][0]
+        self.assertEqual((end["tool_name"], end["status"]), ("spawn_agent", "succeeded"))
+        self.assertEqual(end["arguments"], {"agent_count": 1})
+        self.assertEqual(end["result"], {"agent_statuses": ["running"]})
+        self.assertNotIn("PRIVATE", json.dumps([self.content(0), edit]))
+        for native, public in (("sendInput", "send_input"), ("resumeAgent", "resume_agent"),
+                               ("wait", "wait_agent"), ("closeAgent", "close_agent")):
+            self.progress.update("item/completed", {**item, "id": native, "tool": native, "status": "failed"})
+            block = self.content()["org.agentteams.run"]["blocks"][0]
+            self.assertEqual((block["tool_name"], block["status"]), (public, "failed"))
+
+    def test_interrupted_subagent_tool_closes_its_visible_step(self):
+        self.progress.update("item/started", {"type": "collabAgentToolCall", "id": "wait",
+            "tool": "wait", "status": "inProgress"})
+        self.progress.finish("cancelled")
+        edit = self.content(1)
+        self.assertEqual(edit["m.relates_to"], {"rel_type": "m.replace", "event_id": "$tool"})
+        end = edit["m.new_content"]["org.agentteams.run"]["blocks"][0]
+        self.assertEqual((end["tool_name"], end["status"]), ("wait_agent", "failed"))
+
     def test_mcp_result_error_and_file_changes_use_public_protocol(self):
         item = {"type": "mcpToolCall", "id": "mcp1", "server": "teamharness", "tool": "task", "arguments": {"action": "begin"}}
         self.progress.update("item/started", item)
