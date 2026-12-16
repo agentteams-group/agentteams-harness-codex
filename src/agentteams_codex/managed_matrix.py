@@ -198,6 +198,8 @@ class ManagedMatrix:
             except (RecoveryConflict, RecoveryUnavailable, NotificationUnavailable, HTTPError) as error:
                 # Keep the item durable and pending. A room policy/authority
                 # failure must not discard healthy events already in this batch.
+                if item and item.get("intent") == "message":
+                    self.matrix.message_recovery_failed(key)
                 failures.setdefault(item.get("room_id", key) if item else key, error)
         self.available = {event["event_id"] for event in events}
         if not failures and not any(history_blocking(snapshot, room) for room in state["rooms"]):

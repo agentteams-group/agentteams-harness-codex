@@ -1866,7 +1866,11 @@ class Bridge:
             self.journal.save()
             return
         if event.get("shared_key") and getattr(self, "managed", None):
-            return self.managed.message_turn(record)
+            try:
+                return self.managed.message_turn(record)
+            except Exception:
+                self.managed.matrix.message_recovery_failed(event["shared_key"])
+                raise
         # Keep the original outbox for pre-upgrade retries only.
         if "answer" not in record and "outbox_before" not in record:
             record["room_workspace"] = True
