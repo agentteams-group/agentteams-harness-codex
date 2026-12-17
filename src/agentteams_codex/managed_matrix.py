@@ -351,6 +351,11 @@ class ManagedMatrix:
         previous = data["events"].get(binding["event_id"])
         if not previous or previous["status"] != "completed" or previous["event"]["room_id"] != event["room_id"]:
             return None
+        # A task-specific steer must not become the next node's instructions.
+        task, prior = event.get("recovery"), previous["event"].get("recovery")
+        if task and prior and previous.get("supplement_event_id"):
+            if any(prior.get(key) != task[key] for key in ("team_id", "task_id")):
+                return None
         thread = previous.get("thread_id")
         if binding["digest"] and rollout_digest(self.bridge.home, thread) == binding["digest"]:
             return thread

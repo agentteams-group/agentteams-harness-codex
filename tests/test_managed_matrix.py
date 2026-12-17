@@ -88,6 +88,14 @@ class ManagedTests(unittest.TestCase):
                 self.assertEqual(managed.room_thread(event), None if kind == "assistant_digest" else thread)
             managed.remember_room_thread({"event":event, "thread_id":"background"})
             self.assertEqual(managed.room_thread(second), thread)
+            task = {"task_id": "exec-b", "team_id": "team"}
+            previous = bridge.journal.data["events"]["$one"]
+            previous["event"]["recovery"] = task
+            previous["supplement_event_id"] = "$steer"
+            self.assertEqual(managed.room_thread({**second, "recovery": task}), thread)
+            self.assertIsNone(managed.room_thread({**second, "recovery": {**task, "task_id": "exec-a"}}))
+            self.assertIsNone(managed.room_thread({**second, "recovery": {**task, "team_id": "other"}}))
+            self.assertEqual(managed.room_thread(second), thread)
             path.write_text(path.read_text()+"{}\n")
             self.assertIsNone(managed.room_thread(second))
 

@@ -700,8 +700,18 @@ class Bridge:
             self.persist_codex(include_workspace=False)
         except (OSError, subprocess.SubprocessError, ValueError):
             return
+        # The task can submit while its native input is being persisted.
+        try:
+            ended = group.scope.get("task") and not group.current_task()
+        except RecoveryConflict:
+            ended = True
+        except RecoveryUnavailable:
+            return
         for control, text in committed:
-            group.settle(control, "accepted")
+            if ended:
+                group.settle(control, "rejected", "run_ended")
+            else:
+                group.settle(control, "accepted")
             pending.remove((control, text))
 
     def reply(self, event, text, suffix, approval=None):
