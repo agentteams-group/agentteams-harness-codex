@@ -272,6 +272,8 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
         lines += ['network_access = true']
     lines += [
         "[mcp_servers.teamharness]",
+        # Compaction can resume a thread after its transient room directory is gone.
+        f"cwd = {json.dumps(str(plugin))}",
         f"command = {json.dumps(sys.executable)}",
         "required = true",
         # Builtin TeamHarness already enforces Controller role/task authority.
@@ -283,7 +285,6 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
     else:
         lines += [
             'args = ["-m", "agentteams_codex.task_protocol"]',
-            f"cwd = {json.dumps(str(plugin))}",
             "env_vars = "
             + json.dumps(
                 sorted(
