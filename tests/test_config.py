@@ -54,6 +54,14 @@ class ConfigTests(unittest.TestCase):
             tomllib.loads((self.root / ".codex/config.toml").read_text()),
         )
 
+    def test_agent_tools_can_resume_after_room_directory_is_gone(self):
+        home = self.root / ".codex"
+        with patch.dict(os.environ, {}, clear=True):
+            prepare(self.config, home, self.root / "workspace", self.plugin, agent_tools=True)
+        server = tomllib.loads((home / "config.toml").read_text())["mcp_servers"]["teamharness"]
+        self.assertEqual(server.get("cwd"), str(self.plugin))
+        self.assertTrue(server["required"])
+
     def test_leader_current_room_uses_verified_task_context_and_registered_rooms(self):
         self.config["member"].update(role="team_leader", personalRoomId="!personal:test")
         self.config["team"].update(teamRoomId="!team:test", leaderDmRoomId="!dm:test")
