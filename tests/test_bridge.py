@@ -633,6 +633,19 @@ class StateTests(unittest.TestCase):
     def test_group_rejected_steer_uses_existing_ordinary_message_queue(self):
         self.exercise_advertised_controls(steer_error=RequestRejected("turn already completed"))
 
+    def test_task_submitted_before_steer_checkpoint_rejects_late_input(self):
+        bridge, group = Bridge.__new__(Bridge), Mock()
+        bridge.persist_codex = Mock()
+        bridge.home = Path(".")
+        group.scope = {"task": {"task_id": "exec-b"}}
+        group.current_task.return_value = False
+        control = {"action": "steer", "event_id": "$late"}
+        pending = [(control, "update B")]
+        with patch("agentteams_codex.bridge.saved_message", return_value=True):
+            bridge.checkpoint_group_steers("thread-b", group, pending)
+        group.settle.assert_called_once_with(control, "rejected", "run_ended")
+        self.assertEqual(pending, [])
+
     def test_managed_group_closes_when_native_start_fails(self):
         self.exercise_advertised_controls(start_failure=True)
 
