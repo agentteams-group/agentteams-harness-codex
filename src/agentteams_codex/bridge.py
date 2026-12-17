@@ -1690,7 +1690,7 @@ class Bridge:
                                 }
                             )
                     if method == "item/completed":
-                        collect_answer(answers, params.get("item", {}), allow_empty=allow_empty_reply)
+                        collect_answer(answers, params.get("item", {}))
                     show_tools = (
                         not config.get("desired", {})
                         .get("channels", {})

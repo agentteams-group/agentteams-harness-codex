@@ -233,13 +233,13 @@ class Client:
         self.close()
 
 
-def collect_answer(answers, item, *, allow_empty=False):
+def collect_answer(answers, item):
     kind = item.get("type")
     if kind == "agentMessage" and item.get("phase") != "commentary":
         answers.append(item.get("text", ""))
-    elif allow_empty and kind in {"commandExecution", "mcpToolCall", "fileChange"}:
-        # A reply-optional turn does not publish unlabelled narration that
-        # preceded a tool call. A later final answer can still be public.
+    elif kind in {"commandExecution", "mcpToolCall", "fileChange"}:
+        # Providers can omit the commentary phase. A subsequent tool call
+        # separates that narration from the final answer segments.
         answers.clear()
 
 
@@ -268,7 +268,7 @@ def completed_answer(thread, event_id, *, terminal_only=False, allow_empty=False
         if status == "completed":
             answers = []
             for item in turn.get("items", []):
-                collect_answer(answers, item, allow_empty=allow_empty)
+                collect_answer(answers, item)
             return final_answer(answers, allow_empty=allow_empty)
         if terminal_only:
             return None

@@ -81,6 +81,19 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(completed_answer(thread, "$auto", allow_empty=True), "")
         self.assertEqual(completed_answer(thread, "$auto"), "Codex completed the task.")
 
+    def test_task_reply_keeps_only_answer_segments_after_last_tool(self):
+        items = [
+            {"type": "userMessage", "text": "[AgentTeams event $dispatch]"},
+            {"type": "agentMessage", "text": "I need to dispatch work."},
+            {"type": "mcpToolCall", "status": "failed"},
+            {"type": "agentMessage", "text": "补充任务概览后重试。"},
+            {"type": "mcpToolCall", "status": "completed"},
+            {"type": "agentMessage", "text": "计划已提交。"},
+            {"type": "agentMessage", "text": "正反方已收到任务。"},
+        ]
+        thread = {"turns": [{"status": "completed", "items": items}]}
+        self.assertEqual(completed_answer(thread, "$dispatch"), "计划已提交。\n正反方已收到任务。")
+
     def test_recovery_excludes_tool_narration_from_the_optional_final(self):
         items = [
             {"type": "userMessage", "text": "[AgentTeams event $auto]"},
