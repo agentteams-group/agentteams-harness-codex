@@ -111,6 +111,20 @@ class ToolProgressTests(unittest.TestCase):
             block = self.content()["org.agentteams.run"]["blocks"][0]
             self.assertEqual((block["tool_name"], block["status"]), (public, "failed"))
 
+    def test_child_without_wait_updates_the_spawn_without_forwarding_private_output(self):
+        spawn = {"type": "collabAgentToolCall", "id": "spawn", "tool": "spawnAgent",
+                 "status": "completed", "receiverThreadIds": ["private"], "prompt": "扫描目录"}
+        self.progress.update("item/completed", spawn)
+        client = Mock()
+        client.request.return_value = {"thread": {"id": "private", "parentThreadId": "parent",
+            "agentNickname": "Hubble", "turns": [{"status": "completed", "items": ["private"]}]}}
+        self.progress.refresh_children(client, "parent")
+        edit = self.content()
+        self.assertEqual(edit["m.relates_to"]["event_id"], "$tool")
+        child = edit["m.new_content"]["org.agentteams.run"]["blocks"][0]["subagents"][0]
+        self.assertEqual((child["name"], child["status"]), ("Hubble", "completed"))
+        self.assertNotIn("private", json.dumps(edit))
+
     def test_interrupted_subagent_tool_closes_its_visible_step(self):
         self.progress.update("item/started", {"type": "collabAgentToolCall", "id": "wait",
             "tool": "wait", "status": "inProgress"})
@@ -147,6 +161,13 @@ class ToolProgressTests(unittest.TestCase):
             {"name": "Laplace", "task": "扫描目录", "status": "completed"},
             {"name": "Meitner", "task": "检查测试", "status": "running"},
         ])
+        children = block["subagents"]
+        self.assertEqual([child["name"] for child in children], ["Laplace", "Meitner"])
+        self.assertEqual([child["status"] for child in children], ["completed", "running"])
+        for i, child in enumerate(children):
+            spawned = messages[i]["org.agentteams.run"]["blocks"][0]["subagents"][0]
+            self.assertEqual(child["id"], spawned["id"])
+            self.assertEqual(child["task"], spawned["task"])
         serialized = json.dumps(self.content())
         for internal in ("child1", "child2", "PRIVATE OUTPUT", "Outside"):
             self.assertNotIn(internal, serialized)

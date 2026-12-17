@@ -64,6 +64,8 @@ class ToolProgress:
         self.matrix, self.event, self.run_id = matrix, event, run_id
         self.calls = {}
         self.subagents = {}
+        self.child_slots = {}
+        self.live_children = {}
         self.supplements = []
         self.acknowledgements = {}
         self.native_intro_closed = set()
@@ -130,6 +132,28 @@ class ToolProgress:
         if any("name" in row or "task" in row for row in rows):
             result["agents"] = rows
         return arguments, result or None
+
+    def refresh_children(self, client, parent):
+        # A child can finish without the parent calling wait_agent.
+        for identity, (call, child) in list(self.live_children.items())[:8]:
+            try:
+                thread = client.request("thread/read", {"threadId": identity, "includeTurns": True},
+                                        timeout=0.5).get("thread", {})
+            except (TimeoutError, RuntimeError, OSError):
+                continue
+            if thread.get("id") != identity or thread.get("parentThreadId") != parent:
+                continue
+            turns = thread.get("turns") or []
+            state = turns[-1].get("status") if turns else None
+            if state not in {"completed", "failed", "interrupted"}:
+                continue
+            self.note_subagent(thread, parent)
+            child["name"] = self.subagents.get(identity, {}).get("name", child["name"])
+            child["status"] = "stopped" if state == "interrupted" else state
+            content = call["child_content"]
+            self._publish(("tool", call["item"]["id"]), {**content, "m.new_content": content,
+                "m.relates_to": {"rel_type": "m.replace", "event_id": call["event_id"]}},
+                f"codex:{self.run_id}:child:{child['id']}:{state}")
 
     def _publish(self, key, content, transaction):
         if self.pending is not None:
@@ -460,6 +484,38 @@ class ToolProgress:
                    'm.mentions': {'user_ids': []},
                    'm.relates_to': {'m.in_reply_to': {'event_id': self.event['event_id']}},
                    'org.agentteams.run': self._run([block], call['supplement'])}
+        if kind == "collabAgentToolCall" and not self.background:
+            receivers = item.get("receiverThreadIds") or list(item.get("agentsStates") or {})
+            if name == "spawn_agent" and "slot" not in call:
+                call["slot"] = 1 + sum("slot" in row for row in self.calls.values())
+            children = []
+            for receiver in (receivers or [None])[:8]:
+                if receiver is None and name != "spawn_agent":
+                    continue
+                slot = call.get("slot") or self.child_slots.get(receiver)
+                if not slot:
+                    continue
+                if receiver:
+                    self.child_slots[receiver] = slot
+                info = self.subagents.get(receiver, {})
+                raw = ((item.get("agentsStates") or {}).get(receiver) or {}).get("status")
+                state = {"completed": "completed", "errored": "failed", "notFound": "failed",
+                         "interrupted": "stopped", "shutdown": "stopped"}.get(raw, "running")
+                if status == "failed":
+                    state = "failed"
+                elif name == "spawn_agent" and status == "running":
+                    state = "creating"
+                child = {"id": f"child-{slot}", "name": info.get("name") or f"子智能体 {slot}",
+                         "task": info.get("task") or arguments.get("target", ""), "status": state}
+                children.append(child)
+                if receiver and status == "succeeded":
+                    if state == "running":
+                        self.live_children[receiver] = (call, child)
+                    else:
+                        self.live_children.pop(receiver, None)
+            if children:
+                block["subagents"] = children
+                call["child_content"] = content
         if call.get('event_id'):
             content = {**content, 'm.new_content': content,
                        'm.relates_to': {'rel_type': 'm.replace', 'event_id': call['event_id']}}
