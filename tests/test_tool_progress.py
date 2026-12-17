@@ -86,6 +86,71 @@ class ToolProgressTests(unittest.TestCase):
         self.assertEqual(self.matrix.send_content.call_count, 4)
         self.assertEqual(self.content()["m.new_content"]["org.agentteams.run"]["blocks"][0]["status"], "failed")
 
+    def test_subagent_tools_publish_lifecycle_without_private_thread_data(self):
+        item = {"type": "collabAgentToolCall", "id": "spawn", "tool": "spawnAgent",
+                "status": "inProgress", "prompt": "扫一下目录\nPRIVATE PROMPT", "senderThreadId": "PRIVATE PARENT"}
+        self.progress.update("item/started", item, received_ns=10)
+        self.progress.update("item/completed", {**item, "status": "completed",
+            "receiverThreadIds": ["PRIVATE CHILD"],
+            "agentsStates": {"PRIVATE CHILD": {"status": "running", "message": "PRIVATE OUTPUT"}}},
+            received_ns=2_000_010)
+        self.assertEqual(self.matrix.send_content.call_count, 2)
+        start = self.content(0)["org.agentteams.run"]["blocks"][0]
+        self.assertEqual((start["tool_name"], start["status"]), ("spawn_agent", "running"))
+        edit = self.content(1)
+        self.assertEqual(edit["m.relates_to"], {"rel_type": "m.replace", "event_id": "$tool"})
+        end = edit["m.new_content"]["org.agentteams.run"]["blocks"][0]
+        self.assertEqual((end["tool_name"], end["status"]), ("spawn_agent", "succeeded"))
+        self.assertEqual(end["arguments"], {"agent_count": 1, "target": "扫一下目录"})
+        self.assertEqual(end["result"], {"agent_statuses": ["running"],
+                                         "agents": [{"task": "扫一下目录", "status": "running"}]})
+        self.assertNotIn("PRIVATE", json.dumps([self.content(0), edit]))
+        for native, public in (("sendInput", "send_input"), ("resumeAgent", "resume_agent"),
+                               ("wait", "wait_agent"), ("closeAgent", "close_agent")):
+            self.progress.update("item/completed", {**item, "id": native, "tool": native, "status": "failed"})
+            block = self.content()["org.agentteams.run"]["blocks"][0]
+            self.assertEqual((block["tool_name"], block["status"]), (public, "failed"))
+
+    def test_interrupted_subagent_tool_closes_its_visible_step(self):
+        self.progress.update("item/started", {"type": "collabAgentToolCall", "id": "wait",
+            "tool": "wait", "status": "inProgress"})
+        self.progress.finish("cancelled")
+        edit = self.content(1)
+        self.assertEqual(edit["m.relates_to"], {"rel_type": "m.replace", "event_id": "$tool"})
+        end = edit["m.new_content"]["org.agentteams.run"]["blocks"][0]
+        self.assertEqual((end["tool_name"], end["status"]), ("wait_agent", "failed"))
+
+    def test_subagent_names_and_assignments_follow_the_matching_child(self):
+        self.progress.note_subagent({"id": "unrelated", "parentThreadId": "elsewhere",
+                                    "agentNickname": "Outside"}, "parent")
+        self.progress.note_subagent({"id": "child1", "parentThreadId": "parent",
+                                    "agentNickname": "Laplace"}, "parent")
+        client = Mock()
+        client.request.return_value = {"thread": {"id": "child2", "parentThreadId": "parent",
+                                                  "agentNickname": "Meitner"}}
+        for i, task in enumerate(("扫描目录", "检查测试\n仅这是内部追加说明"), start=1):
+            item = {"type": "collabAgentToolCall", "id": f"spawn{i}", "tool": "spawnAgent",
+                    "status": "completed", "receiverThreadIds": [f"child{i}"], "prompt": task}
+            self.progress.load_subagent_names(client, "parent", item)
+            self.progress.update("item/completed", item)
+        client.request.assert_called_once_with("thread/read", {"threadId": "child2", "includeTurns": False}, timeout=0.5)
+        messages = [call.args[1] for call in self.matrix.send_content.call_args_list]
+        self.assertEqual(messages[0]["org.agentteams.run"]["blocks"][0]["arguments"]["target"], "Laplace · 扫描目录")
+        self.assertEqual(messages[1]["org.agentteams.run"]["blocks"][0]["arguments"]["target"], "Meitner · 检查测试")
+        self.progress.update("item/completed", {"type": "collabAgentToolCall", "id": "wait",
+            "tool": "wait", "status": "completed", "receiverThreadIds": ["child1", "child2", "unrelated"],
+            "agentsStates": {"child2": {"status": "running", "message": "PRIVATE OUTPUT"},
+                             "child1": {"status": "completed"}}})
+        block = self.content()["org.agentteams.run"]["blocks"][0]
+        self.assertEqual(block["arguments"]["target"], "Laplace、Meitner")
+        self.assertEqual(block["result"]["agents"], [
+            {"name": "Laplace", "task": "扫描目录", "status": "completed"},
+            {"name": "Meitner", "task": "检查测试", "status": "running"},
+        ])
+        serialized = json.dumps(self.content())
+        for internal in ("child1", "child2", "PRIVATE OUTPUT", "Outside"):
+            self.assertNotIn(internal, serialized)
+
     def test_mcp_result_error_and_file_changes_use_public_protocol(self):
         item = {"type": "mcpToolCall", "id": "mcp1", "server": "teamharness", "tool": "task", "arguments": {"action": "begin"}}
         self.progress.update("item/started", item)

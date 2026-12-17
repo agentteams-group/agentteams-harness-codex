@@ -8,6 +8,14 @@ from run_progress import progress_text, progress_value as bounded
 FIRST_ANSWER_FLUSH_NS = 100_000_000
 FIRST_TEXT_FLUSH_NS = 500_000_000
 TEXT_FLUSH_NS = 2_000_000_000
+COLLAB_TOOLS = {
+    "spawnAgent": "spawn_agent",
+    "sendInput": "send_input",
+    "resumeAgent": "resume_agent",
+    "wait": "wait_agent",
+    "closeAgent": "close_agent",
+}
+COLLAB_STATUSES = {"pendingInit", "running", "interrupted", "completed", "errored", "shutdown", "notFound"}
 
 
 def run_id(event):
@@ -55,6 +63,7 @@ class ToolProgress:
     def __init__(self, matrix, event, run_id, *, defer=False, stream_answer=False):
         self.matrix, self.event, self.run_id = matrix, event, run_id
         self.calls = {}
+        self.subagents = {}
         self.supplements = []
         self.acknowledgements = {}
         self.native_intro_closed = set()
@@ -68,6 +77,59 @@ class ToolProgress:
         self.digest = ((event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {})
                        .get("kind") == "assistant_digest")
         self.background = self.leader_intake or self.digest
+
+    def note_subagent(self, thread, parent):
+        identity, nickname = thread.get("id"), thread.get("agentNickname")
+        if thread.get("parentThreadId") != parent or not isinstance(identity, str) or not identity:
+            return
+        if isinstance(nickname, str) and nickname.strip():
+            self.subagents.setdefault(identity, {})["name"] = progress_text(nickname.strip())[:48]
+
+    def load_subagent_names(self, client, parent, item):
+        if self.background:
+            return
+        for identity in (item.get("receiverThreadIds") or [])[:8]:
+            if not isinstance(identity, str) or not identity or self.subagents.get(identity, {}).get("name"):
+                continue
+            try:
+                thread = client.request("thread/read", {"threadId": identity, "includeTurns": False},
+                                        timeout=0.5).get("thread", {})
+            except (TimeoutError, RuntimeError, OSError):
+                continue
+            if thread.get("id") == identity:
+                self.note_subagent(thread, parent)
+
+    def _subagent_details(self, item):
+        receivers = item.get("receiverThreadIds") or []
+        states = item.get("agentsStates") or {}
+        prompt = item.get("prompt")
+        task = ""
+        if item.get("tool") in {"spawnAgent", "sendInput"} and isinstance(prompt, str):
+            task = next((line.strip() for line in progress_text(prompt).splitlines() if line.strip()), "")[:120]
+        rows = []
+        for identity in (receivers or list(states))[:8]:
+            agent = self.subagents.get(identity, {}).copy()
+            if task and item.get("status") == "completed":
+                self.subagents.setdefault(identity, {})["task"] = task
+            if task:
+                agent["task"] = task
+            state = (states.get(identity) or {}).get("status")
+            if state in COLLAB_STATUSES:
+                agent["status"] = state
+            if agent:
+                rows.append(agent)
+        names = [agent["name"] for agent in rows if "name" in agent]
+        title = "、".join(names)
+        if len(receivers) <= 1:
+            title = " · ".join(filter(None, (title, rows[0].get("task") if rows else task)))
+        arguments = {"agent_count": len(receivers)} if receivers else {}
+        if title:
+            arguments["target"] = title
+        statuses = [state["status"] for state in states.values() if state and state.get("status") in COLLAB_STATUSES]
+        result = {"agent_statuses": statuses} if statuses else {}
+        if any("name" in row or "task" in row for row in rows):
+            result["agents"] = rows
+        return arguments, result or None
 
     def _publish(self, key, content, transaction):
         if self.pending is not None:
@@ -238,8 +300,9 @@ class ToolProgress:
                 if stream["event_id"]:
                     self._finish_reasoning(identity, stream, kind=kind)
         for identity, call in self.calls.items():
-            if call["item"].get("type") == "contextCompaction" and not call.get("settled"):
-                self.update("item/completed", {"type": "contextCompaction", "id": identity, "status": "failed"})
+            item_type = call["item"].get("type")
+            if item_type in {"contextCompaction", "collabAgentToolCall"} and not call.get("settled"):
+                self.update("item/completed", {"type": item_type, "id": identity, "status": "failed"})
         if silent and not self.leader_intake:
             return
         if self.leader_intake and self.stream_answer and kind in {"completed", "quiet"} and not silent and not self.preview_sent and answer:
@@ -317,17 +380,20 @@ class ToolProgress:
                 self._publish(("summary", identity), content,
                     f"codex:{self.event['event_id']}:{self.run_id}:summary:{identity}")
             return
-        if kind not in {'commandExecution', 'mcpToolCall', 'fileChange', 'contextCompaction'} or not identity:
+        if kind not in {'commandExecution', 'mcpToolCall', 'fileChange', 'contextCompaction', 'collabAgentToolCall'} or not identity:
+            return
+        if kind == "collabAgentToolCall" and self.leader_intake:
             return
         if method not in {'item/started', 'item/completed'}:
             return
         now = int(time.time() * 1000)
         call = self.calls.setdefault(identity, {'item': {}, 'supplement': supplement})
         self.native_intro_closed.add(call['supplement'])
-        if kind == "contextCompaction":
+        if kind in {"contextCompaction", "collabAgentToolCall"}:
             if call.get("settled"):
                 return
             call["settled"] = method == "item/completed"
+        if kind == "contextCompaction":
             item = {"type": kind, "id": identity, "status": "failed" if item.get("error")
                     or item.get("status") == "failed" else "completed"}
         call['item'].update(item)
@@ -339,6 +405,9 @@ class ToolProgress:
             call['started_ns'] = observed_ns
         if kind == "contextCompaction":
             name, arguments, result = "context_compaction", {}, None
+        elif kind == "collabAgentToolCall":
+            name = COLLAB_TOOLS.get(item.get("tool"), "subagent")
+            arguments, result = self._subagent_details(item)
         elif kind == 'commandExecution':
             name = 'execute_command'
             arguments = {key: item[key] for key in ('command', 'cwd') if key in item}
@@ -382,7 +451,7 @@ class ToolProgress:
                 elapsed_ms = max(1, round(duration)) if duration > 0 else 0
                 block['finished_at'] = call['started_at'] + elapsed_ms
         if method == 'item/completed':
-            if item.get('error') and not self.leader_intake:
+            if item.get('error') and not self.leader_intake and kind != "collabAgentToolCall":
                 result = {'error': item['error'], 'result': result}
             if result is not None:
                 block['result'] = bounded(result)

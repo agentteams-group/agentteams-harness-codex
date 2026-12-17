@@ -135,14 +135,14 @@ class Client:
             raise message
         return message
 
-    def request(self, method, params):
+    def request(self, method, params, *, timeout=None):
         self.sequence += 1
         request_id = self.sequence
         message = {"id": request_id, "method": method, "params": params}
         if self.trace_context:
             message["trace"] = self.trace_context
         self.send(message)
-        deadline = time.monotonic() + self.timeout
+        deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
         while True:
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"Codex App Server {method} timed out")
