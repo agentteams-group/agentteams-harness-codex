@@ -29,6 +29,47 @@ def rollout_path(home, thread_id):
     return None
 
 
+def completed_commands(home, thread_id, team, task_id, checkpoint):
+    """Use local shell history only when Core attests both the call and its exact return."""
+    from task_operation import begin, result_bytes
+    steps = set(checkpoint.get('completed_steps') or [])
+    artifacts = {(a['sha256'], a['size']) for a in checkpoint.get('artifacts') or []}
+    path = rollout_path(home, thread_id)
+    if not path or not steps or not artifacts:
+        return []
+    pending, completed = {}, []
+    with path.open('rb') as stream:
+        for line in stream:
+            if not line.endswith(b'\n'):
+                continue
+            row = json.loads(line)
+            item = row.get('payload', {})
+            key = item.get('call_id')
+            if row.get('type') != 'response_item' or not key:
+                continue
+            if item.get('type') == 'function_call' and item.get('name') == 'exec_command':
+                try:
+                    cmd = json.loads(item['arguments'])['cmd']
+                except (ValueError, KeyError, TypeError):
+                    continue
+                call = {'id': key, 'name': 'Bash', 'arguments': {'command': cmd}}
+                op, cp = begin({}, [team, task_id], [call])
+                if op in steps:
+                    pending[key] = (op, cp, cmd)
+            elif item.get('type') == 'function_call_output' and key in pending:
+                op, cp, cmd = pending.pop(key)
+                output = item.get('output')
+                if not isinstance(output, str):
+                    continue
+                header, _, body = output.partition('\nOutput:\n')
+                if 'Process exited with code 0' not in header.splitlines():
+                    continue
+                data = result_bytes(cp, op, [{'id': key, 'content': output}])
+                if (hashlib.sha256(data).hexdigest(), len(data)) in artifacts:
+                    completed.append({'command': cmd, 'output': body})
+    return completed
+
+
 def rollout_digest(home, thread_id):
     path = rollout_path(home, thread_id)
     if path:

@@ -5,7 +5,7 @@ import sys
 import time
 from pathlib import Path
 
-from task_recovery import RecoveryConflict
+from task_recovery import Recovery, RecoveryConflict
 from worker_matrix_state import WorkerMatrix
 from .task_protocol import native_task_metadata
 
@@ -88,6 +88,13 @@ def begin_scoped_tool(path, request, call, delegated):
             if operation.get("state") != "started" or operation.get("id") != pending["operation"]:
                 admit(frame)
                 if not delegated:
+                    # Only fence the restart boundary. A later command (e.g. a test
+                    # after another edit) can legitimately reuse the same input.
+                    if (not pending and call["name"] == "Bash" and recovery["kind"] == "task"
+                            and Recovery.digest(call["arguments"]) in recovery.get("completed_shell", ())):
+                        print("This command succeeded before restart. Use its saved result and continue.",
+                              file=sys.stderr)
+                        sys.exit(2)
                     admitted = execute({**request, "calls": [call]})
                     frame["native_tool"] = {"identity": request["identity"], "operation": admitted}
                     write(path, frame)
