@@ -1705,6 +1705,11 @@ class Bridge:
                         and params.get("turn", {}).get("id") == turn["id"]
                     ):
                         terminal = params["turn"]
+                        if terminal["status"] == "completed" and tool_progress.live_children:
+                            try:
+                                tool_progress.refresh_children(client, thread_id)
+                            except Exception as error:
+                                trace_event("progress.delivery_failed", event_id=event["event_id"], error_type=type(error).__name__)
                         # An interrupted tool can leave an unverified operation.
                         # Report the operator's stop without replaying that tool.
                         if not (terminal["status"] == "interrupted" and group_stop and task_identity):
