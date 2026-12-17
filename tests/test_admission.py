@@ -23,6 +23,25 @@ def hook(event='PreToolUse', name='mcp__teamharness__task'):
 
 
 class AdmissionTests(unittest.TestCase):
+    def test_recovered_shell_replay_stops_before_begin_but_new_work_is_admitted(self):
+        from task_recovery import Recovery
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'scope.json'
+            state = frame()
+            identity = state['recovery']['identity']
+            args = {'command': 'echo done'}
+            state['recovery']['completed_shell'] = [Recovery.digest(args)]
+            admission.write(path, state)
+            call = {'name': 'Bash', 'id': 'new-id', 'arguments': args}
+            with patch.object(admission, 'admit'), patch('task_recovery_rpc.execute', return_value='op') as rpc:
+                with self.assertRaises(SystemExit) as stopped:
+                    tool_hook.begin_scoped_tool(path, {'identity': identity}, call, False)
+                self.assertEqual(stopped.exception.code, 2)
+                rpc.assert_not_called()
+                call['arguments'] = {'command': 'echo next'}
+                tool_hook.begin_scoped_tool(path, {'identity': identity}, call, False)
+                rpc.assert_called_once()
+
     def test_terminal_phase_without_business_text_remains_quiet_after_restore(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

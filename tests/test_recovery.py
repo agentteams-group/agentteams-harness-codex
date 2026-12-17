@@ -20,6 +20,36 @@ from agentteams_codex.managed_matrix import ManagedMatrix
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_resumed_commands_require_task_checkpoint_and_terminal_result(self):
+        from agentteams_codex.native_input import completed_commands
+        from task_operation import begin, finish, result_bytes
+        thread = '11111111-1111-4111-8111-111111111111'
+        sessions = self.bridge.home / 'sessions'
+        sessions.mkdir(exist_ok=True)
+        path = sessions / ('rollout-test-' + thread + '.jsonl')
+        rows = [{'type': 'session_meta', 'payload': {'id': thread}}]
+        cp = {}
+        for i, status in enumerate(['Process exited with code 0', 'Process running with session ID 5',
+                                    'Process exited with code 1']):
+            cmd, key = f'echo {i}', f'call-{i}'
+            out = f'Chunk ID: 123\n{status}\nOutput:\n{i}\n'
+            call = {'id': key, 'name': 'Bash', 'arguments': {'command': cmd}}
+            op, cp = begin(cp, ['team', 't1'], [call])
+            data = result_bytes(cp, op, [{'id': key, 'content': out}])
+            digest = hashlib.sha256(data).hexdigest()
+            cp = finish(cp, op, {'key': 'tools-' + digest, 'sha256': digest, 'size': len(data)})
+            rows.extend([{'type': 'response_item', 'payload': {'type': 'function_call', 'name': 'exec_command',
+                         'call_id': key, 'arguments': json.dumps({'cmd': cmd})}},
+                         {'type': 'response_item', 'payload': {'type': 'function_call_output',
+                         'call_id': key, 'output': out}}])
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+        def restored(task):
+            return completed_commands(self.bridge.home, thread, 'team', task, cp)
+        self.assertEqual(restored('t1'), [{'command': 'echo 0', 'output': '0\n'}])
+        self.assertEqual(restored('other'), [])
+        path.write_text(path.read_text().replace('Chunk ID: 123', 'Chunk ID: 999'))
+        self.assertEqual(restored('t1'), [])
+
     def test_submitted_task_displays_its_saved_business_result_in_the_same_run(self):
         for status, summary in [
             ('SUCCESS', '已生成 quiet-result.txt，逐字节验证通过。'),
