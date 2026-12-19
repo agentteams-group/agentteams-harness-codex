@@ -599,6 +599,7 @@ class StateTests(unittest.TestCase):
                     patch("agentteams_codex.bridge.responses_gateway", return_value="https://test.invalid/v1"), \
                     patch("agentteams_codex.bridge.SUPPLEMENT_FEEDBACK_POOL.submit") as submit, \
                     patch("agentteams_codex.bridge.prepare", return_value=("model", "instructions")), patch("agentteams_codex.bridge.prepare_turn", return_value=({'role': 'worker', 'sources': [], 'sourceEvent': '$request'}, '', None)), patch("agentteams_codex.bridge.Client") as factory, patch("agentteams_codex.bridge.saved_message", side_effect=lambda _home, _thread, _role, text, **kwargs: "native-row" if "$supplement-0" in text else None):
+                submit.return_value.result.return_value = "我会把新增要求一起纳入原结果。"
                 client = factory.return_value.__enter__.return_value
                 client.open_thread.return_value = {"id": "thread-1", "turns": []}
                 client.start.return_value = {"id": "turn-1"}
@@ -611,7 +612,14 @@ class StateTests(unittest.TestCase):
                 self.assertIn("Keep earlier requirements unless the user explicitly changes or withdraws them.", text)
                 self.assertIn("one final response", text)
                 self.assertTrue(text.endswith("\nadditional input"))
-            submit.assert_not_called()
+            submit.assert_called_once()
+            self.assertEqual(submit.call_args.args[2], {
+                "original_request": "original", "latest_user_message": "additional input"})
+            acknowledgements = [args.args[1] for args in bridge.matrix.send_content.call_args_list
+                                if args.args[1].get("org.agentteams.run", {}).get("supplement_ack")]
+            self.assertEqual(len(acknowledgements), 1)
+            self.assertEqual(acknowledgements[0]["body"], "我会把新增要求一起纳入原结果。")
+            self.assertEqual(acknowledgements[0]["m.relates_to"], {"m.in_reply_to": {"event_id": "$supplement-1"}})
             client.start.assert_called_once()
             self.assertEqual([call.args[1] for call in bridge.execution_status.call_args_list], ["running"])
             restored = Journal(bridge.journal.path)

@@ -1425,10 +1425,40 @@ class Bridge:
                 preview_due = None
                 return 1
 
+            feedback_source = feedback = None
+
             def show_continuation(source):
+                nonlocal feedback_source
                 supplement_id = source["event_id"]
                 record["supplement_event_id"] = supplement_id
                 tool_progress.continue_after(supplement_id)
+                if direct and not tool_progress.background and source.get("kind", "text") == "text":
+                    feedback_source = source
+
+            def poll_supplement_feedback():
+                nonlocal feedback_source, feedback
+                if feedback_source:
+                    source, feedback_source = feedback_source, None
+                    if feedback:
+                        feedback[1].cancel()
+                    feedback = None
+                    try:
+                        gateway = responses_gateway(config)
+                        if gateway and environment["CODEX_GATEWAY_KEY"]:
+                            # The acknowledgement has no tools or access to tool output.
+                            context = {"original_request": event["body"][:1800],
+                                       "latest_user_message": source["body"][:1800]}
+                            feedback = (source["event_id"], SUPPLEMENT_FEEDBACK_POOL.submit(
+                                supplement_feedback, (gateway, environment["CODEX_GATEWAY_KEY"], model, "responses"), context))
+                    except Exception as error:
+                        trace_event("supplement.feedback_failed", event_id=source["event_id"], error_type=type(error).__name__)
+                if feedback and feedback[1].done():
+                    (supplement_id, result), feedback = feedback, None
+                    try:
+                        native_scope.require_admitted()
+                        tool_progress.publish_feedback(supplement_id, result.result())
+                    except Exception as error:
+                        trace_event("supplement.feedback_failed", event_id=supplement_id, error_type=type(error).__name__)
 
             def settle_group_continuation(supplement_id, accepted):
                 if accepted:
@@ -1606,6 +1636,7 @@ class Bridge:
                         trace_event("progress.delivery_failed", event_id=event["event_id"], error_type=type(error).__name__)
                     if preview_due is not None:
                         text_wait = min(text_wait, poll_first_progress())
+                    poll_supplement_feedback()
                     try:
                         message = client.next_event(timeout=text_wait)
                     except TimeoutError:
@@ -1799,6 +1830,8 @@ class Bridge:
                 try:
                     if preview_future:
                         preview_future.cancel()
+                    if feedback:
+                        feedback[1].cancel()
                     kind = "cancelled" if state == "interrupted" else "failed"
                     if state == "completed":
                         kind = "completed" if replied else "quiet"
