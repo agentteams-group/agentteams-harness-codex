@@ -19,10 +19,16 @@ class Model(BaseHTTPRequestHandler):
         rid = 'resp_' + str(len(self.requests))
         response = {'id': rid, 'object': 'response', 'status': 'in_progress', 'output': []}
         send('response.created', response=response)
-        progress_probe = not request.get('tools') and 'PUBLIC_PROGRESS' in request.get('instructions', '')
-        if progress_probe:
+        instructions = request.get('instructions', '')
+        feedback_text = None
+        if not request.get('tools'):
+            if 'PUBLIC_PROGRESS' in instructions:
+                feedback_text = 'PASS'
+            elif 'latest message' in instructions and 'SUPPLEMENT_HANGZHOU' in json.dumps(request.get('input')):
+                feedback_text = 'I will include Hangzhou when the original check finishes.'
+        if feedback_text:
             item = {'id': 'msg_public_progress', 'type': 'message', 'role': 'assistant', 'status': 'completed',
-                'content': [{'type': 'output_text', 'text': 'PASS', 'annotations': []}]}
+                'content': [{'type': 'output_text', 'text': feedback_text, 'annotations': []}]}
         elif not type(self).sent_tool:
             type(self).sent_tool = True
             names = [t.get('name') for t in request.get('tools', [])]
@@ -33,15 +39,15 @@ class Model(BaseHTTPRequestHandler):
             item = {'id': 'msg_continued', 'type': 'message', 'role': 'assistant', 'status': 'completed',
                 'content': [{'type': 'output_text', 'text': 'CONTINUED_OK', 'annotations': []}]}
         output = []
-        if not progress_probe and type(self).sent_tool and item.get('type') == 'message' and getattr(type(self), 'reasoning_summary', None):
+        if not feedback_text and type(self).sent_tool and item.get('type') == 'message' and getattr(type(self), 'reasoning_summary', None):
             reasoning = {'id': 'reasoning_fixture', 'type': 'reasoning', 'summary': [{'type': 'summary_text', 'text': type(self).reasoning_summary}]}
             send('response.output_item.added', output_index=0, item=reasoning)
             send('response.output_item.done', output_index=0, item=reasoning)
             output.append(reasoning)
         output.append(item)
         send('response.output_item.added', output_index=len(output) - 1, item=item)
-        if progress_probe:
-            send('response.output_text.done', item_id=item['id'], output_index=0, content_index=0, text='PASS')
+        if feedback_text:
+            send('response.output_text.done', item_id=item['id'], output_index=0, content_index=0, text=feedback_text)
         send('response.output_item.done', output_index=len(output) - 1, item=item)
         send('response.completed', response={**response, 'status': 'completed', 'output': output,
             'usage': {'input_tokens': 1, 'output_tokens': 1, 'total_tokens': 2}})
