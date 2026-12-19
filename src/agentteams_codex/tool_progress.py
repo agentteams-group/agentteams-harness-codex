@@ -68,6 +68,7 @@ class ToolProgress:
         self.live_children = {}
         self.supplements = []
         self.acknowledgements = {}
+        self.group_supplements = {}
         self.native_intro_closed = set()
         self.text_streams = {}
         self.stream_answer = stream_answer
@@ -167,8 +168,22 @@ class ToolProgress:
             run["supplement_event_id"] = supplement
         return run
 
-    def continue_after(self, event_id, *, received_ns=None):
+    def continue_after(self, event_id, *, received_ns=None, awaiting_confirmation=False):
         self.supplements.append((time.monotonic_ns() if received_ns is None else received_ns, event_id))
+        if awaiting_confirmation:
+            self.group_supplements[event_id] = (None, "")
+
+    def confirm_supplement(self, event_id, *, accepted):
+        if event_id not in self.group_supplements:
+            return
+        _, text = self.group_supplements[event_id]
+        self.group_supplements[event_id] = (accepted, "")
+        if accepted and text:
+            self._publish_supplement_comment(event_id, text)
+
+    def _publish_supplement_comment(self, event_id, text):
+        if event_id not in self.acknowledgements:
+            self.acknowledgements[event_id] = self._send_ack(event_id, text, agent_progress=True)
 
     def publish_feedback(self, event_id, text):
         if text and not self.background and event_id not in self.acknowledgements:
@@ -222,14 +237,15 @@ class ToolProgress:
         if stream["due_ns"] is None:
             stream["due_ns"] = observed_ns + (FIRST_ANSWER_FLUSH_NS if stream["kind"] == "answer" else FIRST_TEXT_FLUSH_NS)
 
-    def _publish_text(self, identity, stream, body, *, final=False):
+    def _publish_text(self, identity, stream, body, *, final=False, activity_only=False):
         if not body.strip():
             return
         preview = stream["kind"] == "answer"
+        block = {"type": "text", "text": body} if preview else {"type": "thinking", "content": body}
+        if activity_only:
+            block["activity_only"] = True
         content = {"msgtype": "m.notice", "body": body, "org.agentteams.progress_only": True,
-                   "m.mentions": {"user_ids": []},
-                   "org.agentteams.run": self._run([{"type": "text", "text": body} if preview
-                       else {"type": "thinking", "content": body}], stream["supplement"])}
+                   "m.mentions": {"user_ids": []}, "org.agentteams.run": self._run([block], stream["supplement"])}
         if preview:
             content.update({"org.agentteams.answer_preview": True, "org.agentteams.streaming": True})
             # Only native segments joined by final_answer belong to the same body.
@@ -275,7 +291,8 @@ class ToolProgress:
                 continue
             first_answer = stream["kind"] == "answer" and not stream["event_id"]
             stream["due_ns"] = now_ns + (FIRST_TEXT_FLUSH_NS if first_answer else TEXT_FLUSH_NS)
-            if "activity_start_ns" in stream and not stream["parts"]:
+            activity_only = "activity_start_ns" in stream and not stream["parts"]
+            if activity_only:
                 if not stream.pop("activity_pending", False):
                     continue
                 elapsed = (now_ns - stream["activity_start_ns"]) // 1_000_000_000
@@ -286,13 +303,15 @@ class ToolProgress:
                 if not stream["event_id"]:
                     stream["due_ns"] = None
                 continue
-            self._publish_text(identity, stream, body)
+            self._publish_text(identity, stream, body, activity_only=activity_only)
         deadlines = [stream["due_ns"] for stream in self.text_streams.values() if stream["due_ns"] is not None]
         return min(1, max(0.01, (min(deadlines) - now_ns) / 1_000_000_000)) if deadlines else 1
 
-    def _send_ack(self, event_id, text, previous=None):
+    def _send_ack(self, event_id, text, previous=None, *, agent_progress=False):
         run = self._run([{"type": "text", "text": text}], event_id)
         run["supplement_ack"] = True
+        if agent_progress:
+            run["supplement_progress"] = True
         content = {
             "msgtype": "m.notice", "body": text, "org.agentteams.progress_only": True,
             "m.mentions": {"user_ids": []},
@@ -312,9 +331,10 @@ class ToolProgress:
     def _finish_reasoning(self, identity, stream, summary="", kind="quiet"):
         if not summary and stream["parts"]:
             summary = self._stream_body(stream)
+        activity_only = not summary and kind in {"completed", "quiet"}
         if not summary and stream["event_id"]:
             summary = {"completed": "推理已结束", "quiet": "推理已结束", "cancelled": "推理已停止", "failed": "推理已中断"}[kind]
-        self._publish_text(identity, stream, summary, final=True)
+        self._publish_text(identity, stream, summary, final=True, activity_only=activity_only)
 
     def finish(self, kind, *, silent=False, answer=""):
         # Interrupted turns may have no item/completed notification.
@@ -380,6 +400,16 @@ class ToolProgress:
             text = "" if self.background and not stream["parts"] else progress_text("\n\n".join(item.get("summary") or []))
             self._finish_reasoning(identity, stream or self._text_stream("summary", supplement), text)
             return
+        if (identity and kind == "agentMessage" and method == "item/completed"
+                and item.get("phase") == "commentary" and supplement in self.group_supplements):
+            accepted, queued = self.group_supplements[supplement]
+            text = progress_text(item.get("text") or "")
+            if text and text != "NO_REPLY" and not self.digest:
+                if accepted is None and not queued:
+                    self.group_supplements[supplement] = (None, text)
+                elif accepted:
+                    self._publish_supplement_comment(supplement, text)
+            return
         if self.background and kind != "contextCompaction":
             if not (self.leader_intake and self.stream_answer and kind == "mcpToolCall" and identity):
                 return
@@ -396,7 +426,7 @@ class ToolProgress:
                 if supplement and supplement not in self.native_intro_closed:
                     self.native_intro_closed.add(supplement)
                     self.acknowledgements[supplement] = self._send_ack(
-                        supplement, progress_text(text), self.acknowledgements.get(supplement))
+                        supplement, progress_text(text), self.acknowledgements.get(supplement), agent_progress=True)
                     return
                 content = {'msgtype': 'm.notice', 'body': progress_text(text),
                     'org.agentteams.progress_only': True, 'm.mentions': {'user_ids': []},
