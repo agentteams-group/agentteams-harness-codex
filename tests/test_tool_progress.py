@@ -57,6 +57,29 @@ class ToolProgressTests(unittest.TestCase):
         self.progress.publish_feedback("$supplement", "A duplicate.")
         self.assertEqual(self.matrix.send_content.call_count, 2)
 
+    def test_group_supplement_publishes_agent_commentary_only_after_acceptance(self):
+        progress = ToolProgress(self.matrix, {**self.event, "leader_intake": {"eligible": True}},
+                                "group", stream_answer=True)
+        progress.continue_after("$more", received_ns=20, awaiting_confirmation=True)
+        progress.update("item/completed", {"type": "agentMessage", "id": "comment",
+            "phase": "commentary", "text": "我会检查视频接口是否能调用。"}, received_ns=30)
+        self.matrix.send_content.assert_not_called()
+        progress.confirm_supplement("$more", accepted=True)
+        self.assertEqual(self.content()["body"], "我会检查视频接口是否能调用。")
+        self.assertIs(self.content()["org.agentteams.run"]["supplement_progress"], True)
+        self.assertEqual(self.content()["m.relates_to"]["m.in_reply_to"]["event_id"], "$more")
+        progress.confirm_supplement("$more", accepted=True)
+        self.assertEqual(self.matrix.send_content.call_count, 1)
+
+    def test_rejected_group_supplement_never_publishes_agent_commentary(self):
+        progress = ToolProgress(self.matrix, self.event, "group")
+        progress.continue_after("$more", received_ns=20, awaiting_confirmation=True)
+        item = {"type": "agentMessage", "id": "comment", "phase": "commentary", "text": "我会检查接口。"}
+        progress.update("item/completed", item, received_ns=30)
+        progress.confirm_supplement("$more", accepted=False)
+        progress.update("item/completed", item, received_ns=50)
+        self.matrix.send_content.assert_not_called()
+
     def test_command_start_and_finish_edit_one_card_with_actual_details(self):
         item = {"type": "commandExecution", "id": "call-1", "command": "node --test", "cwd": "/workspace"}
         with patch("agentteams_codex.tool_progress.time.time", side_effect=[100, 102.5]):
@@ -246,7 +269,7 @@ class ToolProgressTests(unittest.TestCase):
         first = self.content()
         self.assertTrue(first["org.agentteams.streaming"])
         self.assertTrue(first["org.agentteams.progress_only"])
-        self.assertEqual(first["org.agentteams.run"]["blocks"], [{"type": "thinking", "content": "正在推理…"}])
+        self.assertEqual(first["org.agentteams.run"]["blocks"], [{"type": "thinking", "content": "正在推理…", "activity_only": True}])
         for i in range(1, 401):
             p.note_reasoning("r", received_ns=500_000_000 + i * 4_000_000)
         p.flush_text(now_ns=2_499_999_999)
@@ -262,6 +285,7 @@ class ToolProgressTests(unittest.TestCase):
         self.assertEqual(self.content()["m.new_content"]["body"], "核对变更")
         p.update("item/completed", {"type": "reasoning", "id": "r", "summary": ["已核对变更"]})
         self.assertEqual(self.content()["m.new_content"]["body"], "已核对变更")
+        self.assertNotIn("activity_only", self.content()["m.new_content"]["org.agentteams.run"]["blocks"][0])
         self.assertNotIn("org.agentteams.streaming", self.content()["m.new_content"])
         for i in range(1, 4):
             self.assertEqual(self.content(i)["m.relates_to"], {"rel_type": "m.replace", "event_id": "$tool"})
@@ -318,6 +342,8 @@ class ToolProgressTests(unittest.TestCase):
                     p.update("item/completed", item)
                 self.assertEqual(self.content(1)["m.new_content"]["body"], ended)
                 self.assertNotIn("org.agentteams.streaming", self.content(1)["m.new_content"])
+                block = self.content(1)["m.new_content"]["org.agentteams.run"]["blocks"][0]
+                self.assertEqual(block.get("activity_only", False), state is None)
                 self.assertNotIn("private", str(self.matrix.send_content.call_args_list))
                 self.assertNotIn("r", p.text_streams)
 

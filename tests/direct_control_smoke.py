@@ -16,11 +16,12 @@ from urllib.error import HTTPError
 from urllib.parse import unquote, urlsplit
 from unittest.mock import Mock, patch
 
-from agentteams_codex.bridge import Bridge, Journal
+from agentteams_codex.bridge import Bridge, Journal, PROGRESS_INSTRUCTIONS
 from native_model_fixture import Model
 from managed_direct_fixture import Controller, initialize
 from agentteams_codex.managed_matrix import ManagedMatrix
 from agentteams_codex.config import read_runtime
+from runtime_feedback import supplement_feedback
 
 action = sys.argv[1] if len(sys.argv) > 1 else 'steer'
 assert action in {'stop', 'steer'}
@@ -95,6 +96,10 @@ with tempfile.TemporaryDirectory() as temporary:
         except Exception as error:
             errors.append(error)
     try:
+        # The public progress request can reach the fixture before the native turn.
+        gateway = (f'http://127.0.0.1:{server.server_port}', 'local-test-only', 'test-model', 'responses')
+        assert supplement_feedback(gateway, {'message': event['body']}, instructions=PROGRESS_INSTRUCTIONS) == 'PASS'
+        assert not Model.sent_tool, 'Public progress consumed the native tool response'
         # This native control fixture has no Task inputs. Actual Manager input
         # discovery is covered separately through the Dashboard/Controller.
         def prepared_manager(_plugin, _role, source):
@@ -108,7 +113,7 @@ with tempfile.TemporaryDirectory() as temporary:
             deadline = time.monotonic() + 30
             while not Model.pidfile.exists() and thread.is_alive() and time.monotonic() < deadline:
                 time.sleep(0.05)
-            assert Model.pidfile.exists(), ('native exec never started', errors, Model.requests)
+            assert Model.pidfile.exists(), ('native exec never started', errors, len(Model.requests))
             deadline = time.monotonic() + 5
             while not bridge.journal.data['events']['$original'].get('input_checkpointed') and time.monotonic() < deadline:
                 time.sleep(0.01)

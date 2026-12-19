@@ -308,8 +308,10 @@ def supplement_text(event_id, body):
         f"[Matrix {event_id}]\n"
         "This is a supplement to the current request. "
         "Keep earlier requirements unless the user explicitly changes or withdraws them. "
-        "If the supplement changes what you will do next, post a brief public commentary update before continuing. "
-        "If the plan is unchanged, skip the acknowledgement. Do not repeat prior updates or redo completed work. "
+        "Answer explicit questions with verified facts even when they do not change the plan. "
+        "If a question needs further work or the supplement changes your next action, give a brief public update "
+        "about the specific check or change when there is useful information to share. "
+        "Skip generic acknowledgements and avoid repeating prior updates or completed work. "
         "Address the original request and all applicable supplements in one final response. "
         "Use separate sections for distinct deliverables.\n\n"
         f"{body}"
@@ -691,7 +693,7 @@ class Bridge:
         for event_id in committed:
             del pending[event_id]
 
-    def checkpoint_group_steers(self, thread_id, group, pending):
+    def checkpoint_group_steers(self, thread_id, group, pending, on_settled=None):
         try:
             committed = [(control, text) for control, text in pending
                          if saved_message(self.home, thread_id, "user", text, image=control.get("kind") == "image")]
@@ -713,6 +715,8 @@ class Bridge:
             else:
                 group.settle(control, "accepted")
             pending.remove((control, text))
+            if on_settled:
+                on_settled(control["event_id"], not ended)
 
     def reply(self, event, text, suffix, approval=None):
         if not approval and is_assistant_digest(event):
@@ -1422,10 +1426,17 @@ class Bridge:
                 return 1
 
             def show_continuation(source):
-                # Use the native turn's public commentary for any acknowledgement.
                 supplement_id = source["event_id"]
                 record["supplement_event_id"] = supplement_id
                 tool_progress.continue_after(supplement_id)
+
+            def settle_group_continuation(supplement_id, accepted):
+                if accepted:
+                    record["supplement_event_id"] = supplement_id
+                try:
+                    tool_progress.confirm_supplement(supplement_id, accepted=accepted)
+                except Exception as error:
+                    trace_event("progress.delivery_failed", event_id=supplement_id, error_type=type(error).__name__)
 
             silent = False
             leader_answer = ""
@@ -1460,14 +1471,14 @@ class Bridge:
                                     text = self.steer_input(client, thread_id, turn["id"],
                                         {**control, "room_id": event["room_id"]}, control["body"], working_directory)
                                     group_inputs.append((control, text))
-                                    show_continuation(control)
+                                    tool_progress.continue_after(control["event_id"], awaiting_confirmation=True)
                                 else:
                                     client.control("turn/interrupt", thread_id, turn["id"])
                                     group_stop = control
                             except (OSError, ValueError, RuntimeError) as error:
                                 unconsumed = control["action"] == "steer" and isinstance(error, RequestRejected)
                                 group.settle(control, "rejected", "run_ending" if unconsumed else "native_control_rejected")
-                        self.checkpoint_group_steers(thread_id, group, group_inputs)
+                        self.checkpoint_group_steers(thread_id, group, group_inputs, settle_group_continuation)
                     while not controls.empty():
                         source, verb, argument, target_thread, target_turn = (
                             controls.get_nowait()
@@ -1774,7 +1785,7 @@ class Bridge:
                 self.checkpoint_direct_steers(thread_id, direct_steers)
                 state = (terminal or {}).get("status")
                 if group:
-                    self.checkpoint_group_steers(thread_id, group, group_inputs)
+                    self.checkpoint_group_steers(thread_id, group, group_inputs, settle_group_continuation)
                     if terminal:
                         for control, _ in group_inputs:
                             group.settle(control, "rejected", "run_ended")
