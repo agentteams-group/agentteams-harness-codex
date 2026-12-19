@@ -133,6 +133,15 @@ with tempfile.TemporaryDirectory() as temporary:
                     time.sleep(0.025)
                 assert bridge.journal.data['events']['$supplement']['status'] == 'completed', ('native steer was not accepted', bridge.matrix.send_text.call_args_list, errors)
                 assert bridge.room_turns[event['room_id']]['event']['event_id'] == '$original'
+                deadline = time.monotonic() + 10
+                acknowledgements = []
+                while not acknowledgements and time.monotonic() < deadline:
+                    acknowledgements = [call.args[1] for call in bridge.matrix.send_content.call_args_list
+                                        if call.args[1].get('org.agentteams.run', {}).get('supplement_ack')]
+                    if not acknowledgements:
+                        time.sleep(0.025)
+                assert len(acknowledgements) == 1, 'The active turn did not acknowledge the supplement once'
+                assert 'Hangzhou' in acknowledgements[0]['body']
                 os.kill(int(Model.pidfile.read_text()), 0)
                 assert not Model.marker.exists()
                 release.touch()
