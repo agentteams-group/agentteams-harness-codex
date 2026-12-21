@@ -2,6 +2,7 @@
 
 import json
 import hashlib
+from .topics import discover_topics
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, ExitStack, nullcontext
 from importlib.util import find_spec
@@ -963,10 +964,12 @@ class Bridge:
                     else:
                         for room_id in payload.get("rooms", {}).get("join", {}):
                             self.rooms.setdefault(room_id, "team")
+                    discover_topics(self, payload)
                     if cursor:
                         self.matrix.fill_timeline_gaps(payload, cursor, self.rooms)
                     events = (
-                        actionable_events(payload, self.rooms, self.user_id, self.agent_ids, allowed_senders)
+                        [e for e in actionable_events(payload, self.rooms, self.user_id, self.agent_ids, allowed_senders)
+                         if not self.topic_owners.get(e["room_id"]) or self.topic_owners[e["room_id"]] == e["sender"]]
                         if cursor
                         else []
                     )

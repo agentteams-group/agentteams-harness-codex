@@ -1,5 +1,6 @@
 """Bind Codex Matrix admission to the Worker ledger and the current room membership."""
 import hashlib
+from .topics import discover_topics
 import json
 import os
 from pathlib import Path
@@ -67,6 +68,8 @@ class ManagedMatrix:
         admin = (bridge.config.get("team") or {}).get("admin") or {}
         bridge.join_invites(payload, bridge.agent_ids | direct_senders | {admin.get("matrixUserId", "")})
         joined = self.refresh_membership()
+        discover_topics(bridge, {"rooms": {"join": {r:d for r,d in payload.get("rooms", {}).get("join", {}).items() if r in joined},
+                                           "leave": payload.get("rooms", {}).get("leave", {})}})
         for room, data in payload.get("rooms", {}).get("join", {}).items():
             if room not in joined:
                 continue
@@ -82,6 +85,9 @@ class ManagedMatrix:
         policy = (bridge.config.get("desired") or {}).get("channelPolicy") or {}
         # Runtime refresh only reloads configured rooms. A verified joined Task
         # room remains a group even when absent from that refreshed projection.
+        owner = vars(bridge).get("topic_owners", {}).get(room)
+        if owner and owner != raw.get("sender"):
+            return None
         personal = bridge.rooms.setdefault(room, "team") == "personal"
         deny_key = "dmDenyExtra" if personal else "groupDenyExtra"
         domain = os.environ["AGENTTEAMS_MATRIX_DOMAIN"]
