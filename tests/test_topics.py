@@ -32,3 +32,27 @@ def test_restart_resolves_metadata_once():
     discover_topics(bridge,payload)
     assert bridge.rooms["!topic"] == "personal"
     bridge.matrix.request.assert_called_once()
+
+
+def test_manager_credential_context_requires_verified_room_and_sender():
+    from agentteams_codex.topics import manager_context
+    bot, user = "@manager:test", "@alice:test"
+    member = {"role": "manager", "personalRoomId": "!primary"}
+    bridge = SimpleNamespace(user_id=bot, rooms={}, matrix=Mock(), config={"member":member})
+    direct = {"roomKind":"direct_room", "managerName":"default",
+              "manager":{"userId":bot}, "admin":{"userId":user}}
+    topic = {"roomKind":"assistant_topic","assistantId":bot,"ownerId":user,"conversationId":"qa"}
+    def state(meta, sender=bot):
+        return {"state":{"events":[{"type":"m.room.create","state_key":"","sender":bot},
+                   {"type":"room.meta","state_key":"","sender":sender,"content":meta}]}}
+    discover_topics(bridge, {"rooms":{"join":{"!l1":state(direct),"!topic":state(topic),"!fake":state(direct,user)}}})
+    for room in ["!primary","!l1","!topic"]:
+        event = {"room_id":room,"sender":user}
+        assert "secure input" in manager_context(bridge,event,True)
+        assert not manager_context(bridge,event,False)
+    assert not manager_context(bridge,{"room_id":"!fake","sender":user},True)
+    assert not manager_context(bridge,{"room_id":"!topic","sender":"@other:test"},True)
+    discover_topics(bridge, {"rooms":{"join":{"!topic":state(topic,user)}}})
+    assert "!topic" not in bridge.rooms
+    member["role"] = "team_leader"
+    assert not manager_context(bridge,{"room_id":"!primary","sender":user},True)

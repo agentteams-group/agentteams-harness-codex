@@ -242,6 +242,8 @@ class ManagedMatrix:
         with journal.lock:
             changed = False
             for event in events:
+                if hashlib.sha256(event["room_id"].encode()).hexdigest() in journal.data.get("purged_topics", {}):
+                    continue
                 key = event["event_id"]
                 old = journal.data["events"].get(key)
                 if old and old["event"].get("shared_key"):

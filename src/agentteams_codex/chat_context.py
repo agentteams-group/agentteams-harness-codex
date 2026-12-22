@@ -240,6 +240,8 @@ def context_handler(bridge):
             path = "/api/v1/chat/context"
             action = {("GET", path): "get", ("POST", path+"/compact"): "compact",
                       ("POST", path+"/cancel"): "cancel"}.get((self.command, url.path))
+            if self.command == "POST" and url.path == path + "/purge":
+                return self.purge_topic()
             if not action:
                 return self.reply(404, {})
             token = bridge.matrix.token
@@ -265,6 +267,29 @@ def context_handler(bridge):
             except OSError:
                 return self.reply(503, {"status": "unavailable"})
             self.reply(200, result)
+
+        def purge_topic(self):
+            from .topic_purge import purge
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096:
+                    return self.reply(400, {})
+                self.connection.settimeout(5)
+                room = json.loads(self.rfile.read(size))["room_id"]
+                if not isinstance(room, str) or not room.startswith("!") or len(room) > 512:
+                    return self.reply(400, {})
+                token = bridge.matrix.token
+                auth = self.headers.get("Authorization", "")
+                if not token or not hmac.compare_digest(auth.encode(), b"Bearer " + hmac.digest(
+                        token.encode(), ("agentteams:topic-purge:v1:" + room).encode(), "sha256").hex().encode()):
+                    return self.reply(401, {})
+                if room == (bridge.config.get("member") or {}).get("personalRoomId"):
+                    return self.reply(403, {})
+                if not purge(bridge, room):
+                    return self.reply(409, {"purged": False})
+            except Exception:
+                return self.reply(503, {"purged": False})
+            return self.reply(200, {"purged": True})
 
         def log_message(self, *_):
             pass
