@@ -2,6 +2,7 @@
 
 import json
 import hashlib
+from .topics import discover_topics, manager_context
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, ExitStack, nullcontext
 from importlib.util import find_spec
@@ -224,6 +225,8 @@ class Journal:
                 if record and record["event"]["room_id"] == room:
                     record["status"] = "completed"
             for event in events:
+                if hashlib.sha256(event.get("room_id","").encode()).hexdigest() in self.data.get("purged_topics", {}):
+                    continue
                 self.data["events"].setdefault(
                     event["event_id"], {"event": event, "status": "queued"}
                 )
@@ -963,10 +966,12 @@ class Bridge:
                     else:
                         for room_id in payload.get("rooms", {}).get("join", {}):
                             self.rooms.setdefault(room_id, "team")
+                    discover_topics(self, payload)
                     if cursor:
                         self.matrix.fill_timeline_gaps(payload, cursor, self.rooms)
                     events = (
-                        actionable_events(payload, self.rooms, self.user_id, self.agent_ids, allowed_senders)
+                        [e for e in actionable_events(payload, self.rooms, self.user_id, self.agent_ids, allowed_senders)
+                         if not self.topic_owners.get(e["room_id"]) or self.topic_owners[e["room_id"]] == e["sender"]]
                         if cursor
                         else []
                     )
@@ -1352,7 +1357,7 @@ class Bridge:
             try:
                 turn = client.start(
                     thread_id,
-                    f"[AgentTeams event {event['event_id']}]\nCurrent Matrix session: matrix:{event['room_id']}\nMatrix sender: {event['sender']}\n{message_context}{text}",
+                    f"[AgentTeams event {event['event_id']}]\nCurrent Matrix session: matrix:{event['room_id']}\nMatrix sender: {event['sender']}\n{manager_context(self, event, direct)}{message_context}{text}",
                     image,
                 )
                 record["turn_id"] = turn["id"]
@@ -2214,6 +2219,8 @@ class Bridge:
                 break
             event = record["event"]
             room = event["room_id"]
+            if hashlib.sha256(room.encode()).hexdigest() in self.journal.data.get("purged_topics", {}):
+                continue
             if record["status"] in {"completed", "superseded"}:
                 continue
             if self.managed and not event.get("recovery") and event_id not in self.managed.available:
