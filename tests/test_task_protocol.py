@@ -365,7 +365,18 @@ def test_native_stdio_reads_large_task_context_from_existing_private_scope(tmp_p
     schema = json.loads(result.stdout)['result']['tools'][0]
     assert schema['name'] == 'task'
     assert 'overview' in schema['description']
+    assert schema['inputSchema']['type'] == 'object'
+    assert not {'oneOf', 'anyOf', 'allOf', 'enum', 'const', 'not'}.intersection(schema['inputSchema'])
+    assert 'overview' in schema['inputSchema']['properties']
     assert json.loads(scope.read_text())['context'] == context
+
+
+def test_planning_still_rejects_blank_overview_before_dispatch(tmp_path):
+    with patch.object(task_protocol, 'common') as common:
+        result = task_protocol.task_response({'action': 'plan', 'overview': '  '},
+                                             {'planning': 'main'}, tmp_path)
+    assert result['isError'] and 'overview' in result['content'][0]['text']
+    common.assert_not_called()
 
 
 def test_failed_leader_creation_cannot_fall_back_to_message_dispatch(tmp_path, monkeypatch, capsys):
@@ -407,3 +418,88 @@ def test_current_turn_binding_uses_only_authoritative_live_sources():
     assert 'Omit inputId and relatedInputIds' in hint and 'input-' not in hint
     assert not task_protocol.creation_hint({'role': 'manager', 'sources': []})
     assert not task_protocol.creation_hint({'role': 'worker', 'sources': [b]})
+
+
+def test_current_inputs_are_bound_to_the_latest_preparation(tmp_path):
+    import hashlib
+    root = tmp_path / "tasks/exec-one"
+    output = root / "workspace"
+    output.mkdir(parents=True)
+    original = root / "inputs/prepare-12/exec-long-id/outline.md"
+    original.parent.mkdir(parents=True)
+    original.write_bytes(b"current contents")
+    alias = original.parent.parent / "input-1-1"
+    os.link(original, alias)
+    file = {"name": "outline.md", "localPath": str(original), "shortPath": "../inputs/prepare-12/input-1-1",
+            "sha256": hashlib.sha256(original.read_bytes()).hexdigest()}
+    scope = {"execution": "exec-one", "context": {"task": {"id": "exec-one"}, "taskDirectory": str(root),
+             "outputDirectory": str(output), "inputs": [{"readOnly": True, "files": [file]}]}}
+    index = task_protocol.current_inputs(scope)
+    assert file["shortPath"] in index and "current contents" in index and "exec-long-id" not in index
+    alias.unlink()
+    assert str(original) in task_protocol.current_inputs(scope, retry=True)
+    original.write_bytes(b"other content")
+    assert "unavailable" in task_protocol.current_inputs(scope) and "other content" not in task_protocol.current_inputs(scope)
+    original.unlink()
+    original.symlink_to(tmp_path / "other")
+    assert "unavailable" in task_protocol.current_inputs(scope)
+    assert not task_protocol.current_inputs({})
+    assert task_protocol.input_lookup_failed({"type":"commandExecution","exitCode":1,"aggregatedOutput":"cat: No such file or directory"})
+    assert not task_protocol.input_lookup_failed({"type":"commandExecution","exitCode":0,"aggregatedOutput":"No such file or directory"})
+
+
+def test_leader_discovery_is_scoped_and_never_acts_for_workers():
+    from agentteams_codex.tool_hook import check_phase_tool
+    from task_recovery import RecoveryConflict
+    check = dict(task_id="exec-1", main_task_id="main", room_id="!room:test", generation=7, reply_event="$r")
+    event = task_protocol.leader_check_event(check, "@leader:test")
+    assert event["event_id"] == task_protocol.leader_check_event(check, "@leader:test")["event_id"]
+    assert event["sender"] == "@leader:test" and event["room_id"] == "!room:test"
+    from agentteams_codex.managed_matrix import turn_slot
+    from agentteams_codex.tool_progress import ToolProgress
+    from unittest.mock import Mock
+    assert turn_slot(event) == event["coordination_session"] != event["room_id"]
+    revised = dict(check, amendment="amended-new", reply_event="$new")
+    slot = turn_slot(task_protocol.leader_check_event(revised, "@leader:test"))
+    assert slot != turn_slot(event)
+    assert slot == turn_slot(task_protocol.leader_check_event(revised, "@leader:test"))
+    assert turn_slot(task_protocol.leader_check_event(dict(check, generation=8), "@leader:test")) != turn_slot(event)
+    for kind in ("completed", "quiet", "failed", "cancelled"):
+        matrix = Mock()
+        progress = ToolProgress(matrix, event, "check")
+        item = dict(type="mcpToolCall", id="probe", server="teamharness", tool="task", arguments={"action":"get"})
+        progress.update("item/started", item)
+        progress.update("item/completed", dict(item, status="completed"))
+        progress.finish(kind)
+        matrix.send_content.assert_not_called()
+    matrix = Mock()
+    progress = ToolProgress(matrix, {"room_id":event["room_id"], "event_id":"$real"}, "normal")
+    progress.update("item/started", item)
+    assert matrix.send_content.called
+    context = {"leaderCheck":check}
+    with pytest.raises(RecoveryConflict):
+        check_phase_tool(context, {"tool_name":"Bash"})
+    for args in [dict(action="submit",taskId="exec-1"),dict(action="amend",taskId="exec-1",remove=True),
+                 dict(action="get",taskId="foreign"),dict(action="amend",taskId="foreign")]:
+        with patch("agentteams_codex.admission.load", return_value=None):
+            assert task_protocol.task_response(args,context,".")["isError"]
+
+
+def test_leader_scan_interval_and_scope():
+    from agentteams_codex.bridge import Bridge
+    bridge = Bridge.__new__(Bridge)
+    bridge.config = {"member": {"role": "worker"}}
+    assert not bridge.leader_check_due(None, 0)
+    bridge.config["member"]["role"] = "team_leader"
+    assert not bridge.leader_check_due("target", 0)
+    assert [t for t in range(0, 35, 5) if bridge.leader_check_due(None, t)] == [0, 15, 30]
+    bridge.agent_ids = {"@worker:test"}
+    from unittest.mock import Mock
+    bridge.matrix = Mock()
+    reply = {"room_id": "!a", "event_id": "$a", "sender": "@worker:test", "type": "m.room.message",
+             "content": {"msgtype": "m.text", "body": "evidence"}}
+    bridge.matrix.request.return_value = reply
+    check = {"room_id": "!a", "reply_event": "$a"}
+    assert "evidence" in bridge.leader_reply_evidence(check)
+    reply["room_id"] = "!b"
+    assert not bridge.leader_reply_evidence(check)
