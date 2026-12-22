@@ -61,7 +61,7 @@ def confirm_native_tool(matrix, identity, item):
 
 
 def check_phase_tool(context, hook):
-    if any(context.get(key) for key in ("planning", "review", "completion")):
+    if any(context.get(key) for key in ("planning", "review", "completion", "leaderCheck")):
         if hook.get("tool_name") != "mcp__teamharness__task":
             raise RecoveryConflict("This Task phase permits only the public Task tool")
 

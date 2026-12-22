@@ -62,6 +62,7 @@ def _leader_tool_result(result, failed):
 class ToolProgress:
     def __init__(self, matrix, event, run_id, *, defer=False, stream_answer=False):
         self.matrix, self.event, self.run_id = matrix, event, run_id
+        self.private_check = bool(event.get("leader_check"))
         self.calls = {}
         self.subagents = {}
         self.child_slots = {}
@@ -157,6 +158,8 @@ class ToolProgress:
                 f"codex:{self.run_id}:child:{child['id']}:{state}")
 
     def _publish(self, key, content, transaction):
+        if self.private_check:
+            return None
         if self.pending is not None:
             self.pending[key] = (content, transaction)
             return None
@@ -337,6 +340,9 @@ class ToolProgress:
         self._publish_text(identity, stream, summary, final=True, activity_only=activity_only)
 
     def finish(self, kind, *, silent=False, answer=""):
+        # Only verified task actions notify the room, never inspection telemetry.
+        if self.private_check:
+            return
         # Interrupted turns may have no item/completed notification.
         for identity, stream in list(self.text_streams.items()):
             if stream["kind"] == "summary":

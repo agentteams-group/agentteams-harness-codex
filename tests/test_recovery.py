@@ -455,6 +455,29 @@ class RecoveryTests(unittest.TestCase):
         self.bridge.run_turn.assert_called_once()  # A new claim must precede another native run.
         self.recovery.prepare_reply.assert_not_called()
 
+    def test_released_claim_is_retired_without_inference(self):
+        self.task["execution"]["state"] = "released"
+        identity = {"task_id":"t1", "team_id":"team",
+                    **{k:self.task["execution"][k] for k in ("instance_id","generation","process_id")}}
+        record = {"event":{"room_id":"!task:test","recovery":identity},"status":"running"}
+        self.bridge.process_recovered_task("recovery:team/t1:2",record)
+        self.assertEqual(record["status"],"superseded")
+        self.bridge.run_turn.assert_not_called()
+
+    def test_quota_defers_only_the_failed_claim(self):
+        from agentteams_codex.bridge import CodexError
+        identity = {"task_id":"t1","team_id":"team","spec":"test",
+                    **{k:self.task["execution"][k] for k in ("instance_id","generation","process_id")}}
+        record = {"event":{"room_id":"!task:test","recovery":identity},"status":"queued"}
+        def failed(*args):
+            record["status"]="running"
+            raise CodexError("stream disconnected: You have no credits remaining.")
+        self.bridge.run_turn.side_effect=failed
+        with patch("agentteams_codex.bridge.task_thread",return_value=("existing-thread",self.view)), patch("time.time",return_value=100):
+            with self.assertRaises(CodexError):
+                self.bridge.process_recovered_task("recovery:team/t1:2",record)
+        self.assertEqual(record["claim_after"],400)
+
     def test_unverified_interrupted_turn_stays_fenced_without_replay(self):
         identity = {'task_id': 't1', 'team_id': 'team',
                     **{k: self.task['execution'][k] for k in ('instance_id', 'generation', 'process_id')}}
