@@ -18,6 +18,12 @@ COLLAB_TOOLS = {
 COLLAB_STATUSES = {"pendingInit", "running", "interrupted", "completed", "errored", "shutdown", "notFound"}
 
 
+def private_inspection(event):
+    # The adapter sets protocol metadata only after notification verification.
+    meta = event.get("_task_protocol_meta") or {}
+    return meta.get("private_inspection") is True or (meta.get("teamharness_coordination") or {}).get("kind") == "task_persist"
+
+
 def run_id(event):
     task = event.get('recovery')
     if task:
@@ -62,7 +68,7 @@ def _leader_tool_result(result, failed):
 class ToolProgress:
     def __init__(self, matrix, event, run_id, *, defer=False, stream_answer=False):
         self.matrix, self.event, self.run_id = matrix, event, run_id
-        self.private_check = bool(event.get("leader_check"))
+        self.private_check = bool(event.get("leader_check")) or private_inspection(event)
         self.calls = {}
         self.subagents = {}
         self.child_slots = {}

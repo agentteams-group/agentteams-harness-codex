@@ -17,6 +17,15 @@ class ToolProgressTests(unittest.TestCase):
         self.event = {"room_id": "!task:test", "event_id": "$assignment"}
         self.progress = ToolProgress(self.matrix, self.event, "thread:turn")
 
+    def test_private_inspection_never_sends_progress_or_empty_end(self):
+        for meta in ({"teamharness_coordination": {"kind": "task_persist"}}, {"private_inspection": True}):
+            progress = ToolProgress(self.matrix, {**self.event, "_task_protocol_meta": meta}, "turn")
+            item = {"type": "commandExecution", "id": "check", "command": "pwd"}
+            progress.update("item/started", item)
+            progress.update("item/completed", {**item, "status": "completed"})
+            progress.finish("quiet")
+            self.matrix.send_content.assert_not_called()
+
     def content(self, index=-1):
         return self.matrix.send_content.call_args_list[index].args[1]
 

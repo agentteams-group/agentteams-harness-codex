@@ -104,6 +104,7 @@ class InteractionTests(unittest.TestCase):
                     self.assertEqual(card["status"], termination or "answered")
                     return
                 self.assertEqual(card["requested_of"], event["sender"])
+                self.assertEqual(content["m.mentions"], {"user_ids": [event["sender"]]})
                 self.assertNotIn("/answer", content["body"])
                 if termination:
                     if termination == 'cancelled':
@@ -199,6 +200,20 @@ class InteractionTests(unittest.TestCase):
 
     def test_card_context_rejects_a_stale_turn_before_accepting_current_turn(self):
         self.assertEqual(self.run_case("item/commandExecution/requestApproval", "/approve human-request thread-1:turn-1", stale_context=True), {"decision": "accept"})
+
+    def test_question_never_targets_agent_or_private_inspection(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge.user_id = "@codex:test"
+        bridge.agent_ids = {"@worker:test"}
+        bridge.config = {"team": {"admin": {"matrixUserId": "@owner:test"}}}
+        bridge.matrix = Mock()
+        event = {"room_id": "!task:test", "sender": "@worker:test"}
+        bridge.matrix.request.return_value = {"joined": {"@owner:test": {}}}
+        self.assertIsNone(bridge.question_recipient({**event, "_task_protocol_meta": {"private_inspection": True}}))
+        bridge.matrix.request.assert_not_called()
+        self.assertEqual(bridge.question_recipient(event), "@owner:test")
+        bridge.matrix.request.return_value = {"joined": {}}
+        self.assertIsNone(bridge.question_recipient(event))
 
     def test_human_answers_question(self):
         self.assertEqual(

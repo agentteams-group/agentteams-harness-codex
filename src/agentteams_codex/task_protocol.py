@@ -137,6 +137,17 @@ def task_response(arguments, context, plugin, *, scope=None, barrier=None):
             "_meta": {"agentteams.task": metadata}}
 
 
+def task_tools_only(context):
+    return any(context.get(key) for key in ("planning", "review", "completion", "leaderCheck"))
+
+
+def phase_config_args(context):
+    # Per App Server process: execution turns may run concurrently with reviews.
+    if task_tools_only(context):
+        return ["-c", "features.shell_tool=false", "-c", "features.unified_exec=false"]
+    return []
+
+
 def native_task_metadata(item):
     if item.get('type') != 'mcpToolCall' or item.get('server') != 'teamharness' or item.get('tool') != 'task':
         return {}
@@ -172,7 +183,7 @@ def dispatch(request, plugin, *, scope=None, barrier=None, context=None):
         schema['description'] += " 规划时 overview 必填：简述任务目标、要求、验收标准、节点分工和最终产物。系统保存后先发概要、再派单。"
         # Responses rejects top-level allOf. task_response enforces overview only for plan.
     server = importlib.import_module('mcp.server')
-    coordination = any(context.get(key) for key in ('planning', 'review', 'completion', 'leaderCheck'))
+    coordination = task_tools_only(context)
     other_tools = [] if coordination else [tool for tool in server.list_tools()
         if tool['name'] not in {'task', 'taskflow', 'filesync', 'projectflow'}]
     if method == "tools/list":

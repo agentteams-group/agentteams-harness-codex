@@ -48,6 +48,8 @@ COPY --from=public-cli /out/agt /usr/local/bin/agt
 COPY --from=at /shared/lib/ /opt/agentteams/scripts/lib/
 COPY --from=at /deepseek-harness/scripts/*.py /opt/agentteams/transport/
 COPY --from=at /plugins/teamharness/ /opt/agentteams/plugins/teamharness/
+COPY --from=at /manager/agent/skills/worker-management/scripts/safe-extract-worker-skill.py /manager/agent/skills/worker-management/scripts/push-worker-skills.sh /opt/agentteams/agent/skills/worker-management/scripts/
+COPY --from=at /manager/agent/skills/worker-management/references/skills-management.md /opt/agentteams/agent/skills/worker-management/references/
 COPY --from=at /LICENSE /usr/share/licenses/agentteams/LICENSE
 COPY pyproject.toml /opt/agentteams/codex/pyproject.toml
 COPY src/ /opt/agentteams/codex/src/
