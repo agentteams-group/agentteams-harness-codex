@@ -180,13 +180,17 @@ def test_native_trace_attributes_use_trusted_ids_and_authoritative_generation():
 
 def test_native_phase_hook_blocks_shell_without_changing_execution_permissions():
     import pytest
-    from agentteams_codex.tool_hook import check_phase_tool
-    from task_recovery import RecoveryConflict
-    for key in ('planning', 'review', 'completion'):
+    from agentteams_codex.tool_hook import check_phase_tool, PhaseToolDenied
+    from agentteams_codex.task_protocol import phase_config_args
+    for key in ('planning', 'review', 'completion', 'leaderCheck'):
         context = {key: ['main']}
         check_phase_tool(context, {'tool_name': 'mcp__teamharness__task'})
-        with pytest.raises(RecoveryConflict):
+        assert "features.shell_tool=false" in phase_config_args(context)
+        assert "features.unified_exec=false" in phase_config_args(context)
+        with pytest.raises(PhaseToolDenied, match="files_read"):
             check_phase_tool(context, {'tool_name': 'Bash'})
+    assert not phase_config_args({'execution': 'task'})
+    assert not phase_config_args({})
     check_phase_tool({'execution': 'task'}, {'tool_name': 'Bash'})
 
 

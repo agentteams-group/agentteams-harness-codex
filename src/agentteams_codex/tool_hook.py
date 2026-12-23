@@ -7,7 +7,7 @@ from pathlib import Path
 
 from task_recovery import Recovery, RecoveryConflict
 from worker_matrix_state import WorkerMatrix
-from .task_protocol import native_task_metadata
+from .task_protocol import native_task_metadata, task_tools_only
 
 COMMAND = "/opt/venv/bin/python -m agentteams_codex.tool_hook"
 
@@ -60,10 +60,13 @@ def confirm_native_tool(matrix, identity, item):
         matrix.message_finish_tools(identity, operation["id"], [receipt])
 
 
+class PhaseToolDenied(RecoveryConflict):
+    """The requested tool is unavailable in this coordination phase."""
+
+
 def check_phase_tool(context, hook):
-    if any(context.get(key) for key in ("planning", "review", "completion", "leaderCheck")):
-        if hook.get("tool_name") != "mcp__teamharness__task":
-            raise RecoveryConflict("This Task phase permits only the public Task tool")
+    if task_tools_only(context) and hook.get("tool_name") != "mcp__teamharness__task":
+        raise PhaseToolDenied("This phase permits only mcp__teamharness__task. Use get or files_read to inspect evidence.")
 
 
 def begin_scoped_tool(path, request, call, delegated):
@@ -193,7 +196,10 @@ def main():
                     "arguments_sha256": Recovery.digest(hook["tool_input"]),
                     "error": type(error).__name__}
                 write(path, saved)
-        print(f"Worker tool checkpoint requires verification ({type(error).__name__})", file=sys.stderr)
+        if isinstance(error, PhaseToolDenied):
+            print(str(error), file=sys.stderr)
+        else:
+            print(f"Worker tool checkpoint requires verification ({type(error).__name__})", file=sys.stderr)
         sys.exit(2)
 
 

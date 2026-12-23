@@ -184,14 +184,16 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
         + yaml.safe_dump(
             {"member": member, "team": config.get("team", {})}, allow_unicode=True
         ),
-        "" if any((task_scope or {}).get(key) for key in ("execution", "planning", "review", "completion")) else
-        "Files received from Matrix are in inbox/. Read them with your tools. To return a file to the current room, put it in outbox/ for automatic delivery and reply directly. Use artifact publish_file for files you are not returning through outbox/.",
+        "" if any((task_scope or {}).get(key) for key in ("execution", "planning", "review", "completion", "persistTurn")) else
+        "Files received from Matrix are in inbox/. Read them with your tools. To return a file to the current room, put it in outbox/ for automatic delivery and reply directly. For explicit Matrix delivery outside outbox/, artifact publish_file sends a single file and publish_album sends an ordered set in one message. The Leader chooses the grouping for team deliveries.",
+        "When a human decision is needed in a live room, use request_user_input for structured questions, not a numbered list of questions as mutually exclusive options. Separate decisions and preferences. For any charge, ask an explicit yes/no question with the scope and cost or uncertainty, including retries. Never infer authorization from a preference, silence, an unavailable question, or a missing answer. Preserve all required task and tool approvals. During private scheduled inspections do not open interactive questions.",
         "Use your native TeamHarness task tool for Task operations. The task system prepares inputs, advances accepted dependencies and delivers results to the original conversation automatically. Read its receipts; do not duplicate notifications.",
         "Keep a preview server needed by later tools in a foreground exec_command session with a short yield_time_ms, and retain its returned session ID. A nohup or ampersand child can be reaped when its launching command exits. Verify the server is still alive when probing its reachable address from the remote browser; connection refusal alone does not establish network isolation. Stop only your own server session after testing.",
     ]
     if role == "leader" and (room := (task_scope or {}).get("sourceRoom")):
         team = config.get("team") or {}
-        task = (task_scope.get("context") or {}).get("task") or {}
+        snapshot = task_scope.get("context") or {}
+        task = snapshot.get("task") or snapshot
         if task.get("roomId") == room or any(task_scope.get(k) for k in ("planning", "review", "completion")):
             label = "Task room"
         elif room == team.get("teamRoomId"):
@@ -203,7 +205,7 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
         else:
             label = "ordinary conversation"
         context.append(f"Current Matrix room: {label} ({room})")
-        if team.get("name"):
+        if team.get("name") and not task_scope.get("persistTurn"):
             context.append(
                 f"To find an existing Task by Issue, check agt get tasks --team {team['name']} -o json. "
                 "task get requires a public taskId from a receipt or the task_id field. "
@@ -228,6 +230,13 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
         for field, value in inline.items():
             if value:
                 context.append(f"{field}:\n{value}")
+    if (task_scope or {}).get("execution"):
+        context.append(
+            "Use the supplied Task receipt before calling get. For independent checks, prefer one bounded "
+            "read-only command with labelled results. For many images, use a numbered contact sheet "
+            "in scratch if supported, then inspect relevant originals. Check the available tool paths "
+            "and versions together before installing anything. Keep decisions and approvals separate."
+        )
     data_directory = Path("/opt/agent-data")
     has_data_volume = role != "manager" and data_directory.is_dir()
     if has_data_volume:
@@ -248,6 +257,7 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
         f"model = {json.dumps(model)}",
         f'approval_policy = {json.dumps(native_approval_policy(config))}',
         'sandbox_mode = "workspace-write"',
+        'features.default_mode_request_user_input = true',
     ]
     # Explicit local-account mode is useful on trusted developer machines.
     # Production uses the Controller-issued gateway credential by default.

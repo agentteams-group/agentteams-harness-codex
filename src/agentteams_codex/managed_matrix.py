@@ -19,7 +19,7 @@ from task_recovery import Recovery, RecoveryConflict, RecoveryUnavailable
 from worker_matrix_delivery import confirm_bound
 from worker_matrix_history import history_blocking
 from worker_matrix_raw import RawWorkerSync, publish_raw_saved, raw_room_history, require_unencrypted_room
-from .tool_progress import continuation_reply, run_id
+from .tool_progress import private_inspection, continuation_reply, run_id
 from worker_sessions import WorkerSessions
 from worker_matrix_state import WorkerMatrix, dispatch_input, matrix_event_key
 
@@ -540,6 +540,8 @@ class ManagedMatrix:
             mentions = sorted(set(mentions) | {sender})
         if source:
             content["com.agentteams.auto_source_mention"] = True
+        if private_inspection(event) and not record.get("supplement_event_id"):
+            content.pop("m.relates_to", None)
         if event.get("coordination_session") and not record.get("native_admission_failed"):
             content["org.agentteams.progress_only"] = True
         elif mentions:

@@ -76,6 +76,19 @@ class ConfigTests(unittest.TestCase):
             _, instructions, _ = self.prepare({"sourceRoom": "!work:test", **context})
             self.assertIn("Current Matrix room: Task room (!work:test)", instructions)
 
+    def test_batch_guidance_only_applies_to_execution(self):
+        self.assertIn("read-only command", self.prepare({"execution": "step"})[1])
+        self.assertNotIn("read-only command", self.prepare()[1])
+
+    def test_persist_uses_the_prepared_task_instead_of_prompting_discovery(self):
+        self.config["member"]["role"] = "team_leader"
+        _, instructions, _ = self.prepare({"sourceRoom": "!task:test",
+            "context": {"kind": "main", "id": "main", "roomId": "!task:test"},
+            "persistTurn": {"taskId": "main", "generation": "g1"}})
+        self.assertIn("Current Matrix room: Task room (!task:test)", instructions)
+        self.assertNotIn("agt get tasks --team", instructions)
+        self.assertNotIn("Files received from Matrix are in inbox/", instructions)
+
     def test_assigned_skill_failures_do_not_prevent_native_config_and_recover(self):
         self.config["desired"]["skills"] = ["healthy", "broken", "missing"]
         for name, content in [("healthy", "# Healthy\n"), ("broken", "---\nname: [broken\n---\n")]:

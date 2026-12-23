@@ -82,10 +82,10 @@ class ManagedTests(unittest.TestCase):
             self.assertNotIn("config", binding)
             binding["config"] = "legacy"
             self.assertEqual(managed.room_thread(second), thread)
-            for kind in ("handoff", "task_submitted", "main_task_ready", "task_assigned", "assistant_digest"):
+            for kind in ("handoff", "task_submitted", "main_task_ready", "task_assigned", "assistant_digest", "task_persist"):
                 event = {**second, "coordination_session":"session", "_task_protocol_meta":{
                     "teamharness_coordination": {"kind": kind}}}
-                self.assertEqual(managed.room_thread(event), None if kind == "assistant_digest" else thread)
+                self.assertEqual(managed.room_thread(event), None if kind in {"assistant_digest", "task_persist"} else thread)
             managed.remember_room_thread({"event":event, "thread_id":"background"})
             self.assertEqual(managed.room_thread(second), thread)
             task = {"task_id": "exec-b", "team_id": "team"}

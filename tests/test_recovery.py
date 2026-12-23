@@ -192,6 +192,26 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(replies[1]["error"]["code"], -32000)
         self.assertEqual(replies[2]["result"]["tools"][0]["name"], "task")
 
+    def test_previous_worker_without_membership_does_not_claim(self):
+        self.task["execution"]["instance_id"] = "old-instance"
+        self.bridge.matrix.request.return_value = {"joined_rooms": []}
+        self.bridge.recover_tasks()
+        self.recovery.claim.assert_not_called()
+        self.bridge.matrix.send_content.assert_not_called()
+        self.bridge.matrix.request.return_value = {"joined_rooms": ["!task:test"]}
+        self.bridge.recover_tasks()
+        self.recovery.claim.assert_called_once()
+
+    def test_sync_starts_before_task_recovery(self):
+        self.bridge.stop = threading.Event()
+        with patch.dict(os.environ, {"AGENTTEAMS_STORAGE_PREFIX": "store"}), patch("agentteams_codex.bridge.threading.Thread") as factory:
+            def recover():
+                factory.assert_called_once_with(target=self.bridge.watch_runtime_config, daemon=True)
+                factory.return_value.start.assert_called_once()
+                self.bridge.stop.set()
+            self.bridge.recover_tasks = recover
+            self.bridge.run()
+
     def test_initial_recovery_disconnect_does_not_exit_bridge(self):
         import threading
         from task_recovery import RecoveryUnavailable
@@ -230,6 +250,7 @@ class RecoveryTests(unittest.TestCase):
         self.bridge.journal = Journal(Path(self.tmp.name)/"journal.json")
         self.bridge.journal.data["cursor"] = "keep-all-backlog"
         self.bridge.matrix = Mock()
+        self.bridge.matrix.request.return_value = {"joined_rooms": ["!task:test"]}
         self.bridge.run_turn = Mock()
         self.task = {"task_id": "t1", "status": "in_progress", "room_id": "!task:test", "execution": {
             "generation": 2, "process_id": "process", "runtime": "codex", "state": "active", "instance_id": "new-start", "checkpoint": {"version": 3, "completed_steps": ["one"], "remaining_steps": ["two", "three"]}}}
@@ -347,6 +368,38 @@ class RecoveryTests(unittest.TestCase):
         self.assertFalse(self.bridge.journal.data["events"])
         self.bridge.run_turn.assert_not_called()
 
+    def test_unknown_waits_for_late_receipt_before_reporting_once(self):
+        execution = self.task["execution"]
+        execution.update(state="needs_verification", verification={"attempts": 1})
+        execution["checkpoint"]["operation"] = {"state": "unknown", "id": "op"}
+        with patch.object(self.bridge, "report_unverified_task", return_value=True) as report, \
+                patch("agentteams_codex.bridge.time.monotonic", return_value=100) as clock:
+            self.bridge.recover_tasks()
+            report.assert_not_called()
+            execution["verification"]["attempts"] = 3
+            clock.return_value += 185
+            self.bridge.recover_tasks()
+            report.assert_called_once()
+        self.bridge.run_turn.assert_not_called()
+
+    def test_failed_blocker_backs_off_only_for_the_same_unverified_operation(self):
+        execution = self.task["execution"]
+        execution["state"] = "needs_verification"
+        execution["checkpoint"]["operation"] = {"state": "started", "id": "previous"}
+        with patch.object(self.bridge, "report_unverified_task", return_value=False) as report, \
+                patch("agentteams_codex.bridge.time.monotonic", return_value=100) as clock:
+            self.bridge.recover_tasks()
+            self.bridge.recover_tasks()
+            self.recovery.claim.assert_called_once()
+            clock.return_value += 61
+            self.bridge.recover_tasks()
+            execution["checkpoint"]["operation"]["id"] = "new"
+            self.bridge.recover_tasks()
+            execution["generation"] += 1
+            self.bridge.recover_tasks()
+            self.assertEqual(report.call_count, 4)
+        self.bridge.run_turn.assert_not_called()
+
     def test_unverified_managed_task_submits_blocker_to_leader_without_replaying_tool(self):
         self.task["task_plan_id"] = "plan"
         execution = self.task["execution"]
@@ -360,19 +413,31 @@ class RecoveryTests(unittest.TestCase):
                             "submissionId": "submission"},
                    "notification": {"status": "queued", "recipient": "leader", "eventId": "notify"}}
         cli = Mock()
-        cli.run.return_value = receipt
+        cli.run.side_effect = [{"ok": False, "error": "unavailable"}, receipt]
         from agentteams_codex.bridge import common
-        with patch("agentteams_codex.bridge.common",
-                   side_effect=lambda plugin, name: cli if name == "task_cli" else common(plugin, name)):
+        import worker_activity
+        with tempfile.TemporaryDirectory() as directory, patch.object(worker_activity, "ROOT", Path(directory)), \
+                patch.dict(os.environ, AGENTTEAMS_PROCESS_ID="test", AGENTTEAMS_LOG_RUNTIME="codex"), \
+                patch("agentteams_codex.bridge.common",
+                      side_effect=lambda plugin, name: cli if name == "task_cli" else common(plugin, name)):
+            worker_activity.record("task:t1", True)
+            worker_activity.record("task:parallel", True)
+            self.assertFalse(self.bridge.report_unverified_task(self.task, "team"))
+            self.assertEqual(worker_activity.snapshot()["runningTaskCount"], 2)
             self.bridge.recover_tasks()
             self.task["status"] = "submitted"
             self.bridge.recover_tasks()
+            self.assertEqual(worker_activity.snapshot()["runningTaskCount"], 1)
+            worker_activity.record("task:parallel", False)
+            self.assertEqual(worker_activity.snapshot()["agentStatus"], "idle")
 
-        cli.run.assert_called_once()
+        self.assertEqual(cli.run.call_count, 2)
         report = cli.run.call_args.args[0]
         self.assertEqual((report["action"], report["status"], report["taskId"], report["team"]),
                          ("submit", "BLOCKED", "t1", "team"))
         self.assertIn("mcp__example__lookup", report["summary"])
+        self.assertIn("Do not repeat", report["summary"])
+        self.assertNotIn("a" * 64, report["summary"])
         self.assertEqual(execution["checkpoint"]["operation"], operation)
         self.assertFalse(self.bridge.journal.data["events"])
         self.bridge.run_turn.assert_not_called()

@@ -20,6 +20,7 @@ import tempfile
 import threading
 import traceback
 import time
+import urllib.error
 import urllib.parse
 from http.server import ThreadingHTTPServer
 
@@ -33,12 +34,12 @@ from .input_barrier import InputBarrier, ENV as BARRIER_ENV
 from .admission import Scope as NativeScope, ENV as SCOPE_ENV, COMMAND_ENV as ADMISSION_COMMAND_ENV, locked
 from .managed_matrix import ManagedMatrix, session_workspace, turn_slot
 from .tool_hook import require_hooks
-from .tool_progress import ToolProgress, continuation_reply, run_id
+from .tool_progress import private_inspection, ToolProgress, continuation_reply, run_id
 from .config import bailian_summary_stream, managed_worker, mcp_config_lines, native_approval_policy, prepare, read_runtime, responses_gateway, sync_assigned_skills, _role
 from .user_prompt import workspace_prompt_for_turn
 from agentteams_prompt_origin import PromptInputs
 from .protected_turn import ProtectedTurns
-from .task_protocol import current_inputs, input_lookup_failed, leader_check_event
+from .task_protocol import current_inputs, input_lookup_failed, leader_check_event, phase_config_args, task_tools_only
 from .task_protocol import CONTEXT_ENV, prepare_turn, creation_hint, delivery_context, common
 from .native_telemetry import trace_attributes, turn_config_args
 from .mcp_approvals import automatic_native_response, automatic_response, is_tool_approval, decision as mcp_decision
@@ -64,6 +65,7 @@ except ModuleNotFoundError as error:
     def tracks_native_activity(target):
         return target
 
+import worker_activity
 from task_recovery import RecoveryConflict, RecoveryUnavailable
 from worker_matrix_delivery import confirm_bound
 from worker_matrix_raw import publish_raw_saved
@@ -476,10 +478,11 @@ class Bridge:
 
     def recover_denied_tool(self, recovery, task, team):
         operation = ((task.get("execution") or {}).get("checkpoint") or {}).get("operation") or {}
-        if operation.get("state") != "started":
+        if operation.get("state") not in {"started", "unknown"}:
             return False
-        expected = json.loads(operation.get("evidence") or "[]")
-        if not expected:
+        from task_operation import admitted_calls
+        expected = admitted_calls(operation)
+        if not expected or not all(c.get("name") and c.get("arguments_sha256") for c in expected):
             return False
         for path in (self.home / "agentteams-native").glob("*.json"):
             frame = json.loads(path.read_text())
@@ -502,10 +505,13 @@ class Bridge:
         if task["status"] != "in_progress" or not task.get("task_plan_id"):
             return False
         operation = (task["execution"].get("checkpoint") or {}).get("operation") or {}
-        if operation.get("state") != "started":
+        if operation.get("state") not in {"started", "unknown"} or not operation.get("id"):
             return False
-        names = ", ".join(call["name"] for call in json.loads(operation.get("evidence") or "[]"))
-        summary = f"The outcome of {names or 'a prior tool call'} requires verification before the work can continue."
+        from task_operation import admitted_calls
+        names = ", ".join(str(call.get("name") or "tool") for call in admitted_calls(operation))
+        summary = (f"The outcome of {names or 'a prior tool call'} (operation {operation['id']}) is unknown. "
+                   "The action may already have taken effect. Verify the existing receipt or external state "
+                   "before continuing. Do not repeat or reassign it based on missing local files.")
         task_id = task["task_id"]
         result = common(self.plugin, "task_cli").run({
             "action": "submit", "taskId": task_id, "team": team, "status": "BLOCKED", "summary": summary,
@@ -513,6 +519,9 @@ class Bridge:
         receipt = common(self.plugin, "task_receipt").task_receipt(result, task_id, "submit")
         if receipt is None or result["task"].get("resultStatus") != "BLOCKED":
             return False
+        # This recovery path hands the task to the Leader without the usual
+        # delivery checkpoint that clears the claim's activity marker.
+        worker_activity.record("task:" + task_id, False)
         trace_event("task.recovery.blocker_submitted", team_id=team, task_id=task_id,
                     operation_id=operation["id"], generation=task["execution"]["generation"])
         return True
@@ -543,6 +552,10 @@ class Bridge:
                 event = leader_check_event(check, self.user_id)
                 if event["event_id"] not in self.journal.data["events"]:
                     self.journal.ingest([event], self.journal.data["cursor"])
+        joined_rooms = None
+        now = time.monotonic()
+        self._verification_retry = {key: deadline for key, deadline in getattr(self, "_verification_retry", {}).items()
+                                    if deadline > now}
         for entry in snapshot["tasks"]:
             task_id, team = entry["task"]["task_id"], entry["team_id"]
             if (only_task is not None and task_id != only_task) or entry["task"].get("room_id") in busy_rooms:
@@ -550,6 +563,25 @@ class Bridge:
             # A failed native turn may release its claim before the next scan.
             # The cooldown belongs to that Task generation, not the room.
             execution = entry["task"].get("execution") or {}
+            if execution.get("state") == "needs_verification":
+                operation = (execution.get("checkpoint") or {}).get("operation") or {}
+                if (team, task_id, execution.get("generation"), operation.get("id")) in self._verification_retry:
+                    continue
+            # A recreated Worker can share a name with a prior assignee
+            # without being a member of its task room. Never claim on name alone.
+            room_id = entry["task"].get("room_id")
+            previous_instance = execution.get("instance_id")
+            if room_id and (execution.get("state") == "needs_verification" or
+                            (previous_instance and previous_instance != snapshot.get("instance_id"))):
+                if joined_rooms is None:
+                    try:
+                        joined_rooms = set(self.matrix.request("GET", "/_matrix/client/v3/joined_rooms")["joined_rooms"])
+                    except (OSError, ValueError, KeyError) as error:
+                        trace_event("task.membership_pending", error_type=type(error).__name__)
+                        joined_rooms = set()
+                if room_id not in joined_rooms:
+                    trace_event("task.recovery.room_pending", task_id=task_id, team_id=team)
+                    continue
             prior_key = f"recovery:{team}/{task_id}:{execution.get('generation')}"
             prior = self.journal.data["events"].get(prior_key, {})
             if prior.get("claim_after", 0) > time.time():
@@ -567,7 +599,17 @@ class Bridge:
             if execution["state"] == "needs_verification":
                 if self.recover_denied_tool(recovery, task, team):
                     continue
+                operation = (execution.get("checkpoint") or {}).get("operation") or {}
+                retry_key = (team, task_id, execution["generation"], operation.get("id"))
+                self._verification_retry[retry_key] = time.monotonic() + 60
+                # Let late receipts resolve before escalating. Older Controllers
+                # without a reconciliation budget still need a direct report.
+                verification = execution.get("verification")
+                if verification and verification["attempts"] < 3:
+                    trace_event("task.recovery.await_receipt", team_id=team, task_id=task_id)
+                    continue
                 if self.report_unverified_task(task, team):
+                    self._verification_retry.pop(retry_key, None)
                     continue
                 trace_event("task.recovery.verify", team_id=team, task_id=task_id, generation=execution["generation"])
                 continue
@@ -754,7 +796,7 @@ class Bridge:
             return self.matrix.send_content(
                 event["room_id"],
                 {"msgtype": "m.text", "body": text,
-                 "m.relates_to": {"m.in_reply_to": {"event_id": event["event_id"]}},
+                 **({} if private_inspection(event) else {"m.relates_to": {"m.in_reply_to": {"event_id": event["event_id"]}}}),
                  "org.agentteams.approval": approval},
                 f"codex:{event['event_id']}:{suffix}",
             )
@@ -892,6 +934,24 @@ class Bridge:
         self.journal.save()
         if source.get("control_execution"):
             self.managed.confirm_control(source, "no native action", retire=False)
+
+    def question_recipient(self, event):
+        """Use the human who initiated the turn or the joined team admin for agent work."""
+        if private_inspection(event) or event.get("leader_check"):
+            return None
+        sender = event.get("sender")
+        agents = self.agent_ids | {self.user_id}
+        if sender and sender not in agents and sender.startswith("@") and ":" in sender:
+            return sender
+        admin = ((self.config.get("team") or {}).get("admin") or {}).get("matrixUserId")
+        if not admin or admin in agents:
+            return None
+        try:
+            room = urllib.parse.quote(event["room_id"], safe="")
+            members = self.matrix.request("GET", f"/_matrix/client/v3/rooms/{room}/joined_members")
+            return admin if admin in members["joined"] else None
+        except Exception:
+            return None
 
     def direct_member(self, event):
         if is_assistant_digest(event) or event["sender"] in self.agent_ids or self.rooms.get(event["room_id"]) != "personal":
@@ -1181,6 +1241,8 @@ class Bridge:
         with self.config_lock:
             model, instructions = prepare(config, self.home, self.workspace, self.plugin, task_scope=task_context,
                                           agent_tools=bool(self.agent_tools))
+        if task_tools_only(task_context):
+            instructions += "\n\nUse only the Task tool in this phase. Inspect evidence with get or files_read. Do not run shell commands."
         if task_facts:
             instructions += "\n\n" + task_facts
         delivered, acknowledgements = delivery_context(self.plugin, _role(config), event["room_id"],
@@ -1238,8 +1300,15 @@ class Bridge:
         task_identity = event.get("recovery")
         automatic_agent_reply = (not task_identity and not event.get("coordination_session")
                                  and event.get("auto_source_mention") is True and event["sender"] in self.agent_ids)
-        allow_empty_reply = bool(event.get("leader_intake") or automatic_agent_reply)
+        allow_empty_reply = bool(event.get("leader_intake") or automatic_agent_reply or private_inspection(event))
         message_context = self.reply_context(event)
+        if private_inspection(event):
+            message_context += (
+                "This is a private scheduled inspection. Keep routine checks and unchanged status private. "
+                "Return NO_REPLY unless a new blocker, approval request, or concrete intervention needs the task room. "
+                "For such a message only, put PUBLIC_REPLY on its own first line followed by the actionable update. "
+                "Do not repeat notifications already issued by task operations.\n"
+            )
         if automatic_agent_reply:
             message_context += (
                 "This response from a registered Agent automatically addressed you. Decide whether it needs further action. "
@@ -1330,8 +1399,8 @@ class Bridge:
                 bailian_summaries=bailian_summary_stream(config, model),
                 workspace_prompt=prompt,
                 trace_context=(event.get("_task_protocol_meta") or {}).get("otel_carrier"),
-                config_args=turn_config_args(trace_attributes(config, event, task_context))) as client:
-            if event.get("message_execution") or event.get("recovery") or any(task_context.get(key) for key in ("planning", "review", "completion", "leaderCheck")):
+                config_args=turn_config_args(trace_attributes(config, event, task_context)) + phase_config_args(task_context)) as client:
+            if event.get("message_execution") or event.get("recovery") or task_tools_only(task_context):
                 require_hooks(client, working_directory)
             try:
                 thread = client.open_thread(thread_id, working_directory, model, instructions)
@@ -1361,9 +1430,9 @@ class Bridge:
                     self.journal.save()
                     self.finish_task_delivery(client, event, record, native_scope, thread_id)
                     return native_scope.reply() or recovered
-                if event.get("leader_intake"):
+                if private_inspection(event) or event.get("leader_intake"):
                     from leader_room_input import leader_result
-                    return leader_result(recovered, allow_unmarked=True)
+                    return leader_result(recovered, allow_unmarked=not private_inspection(event))
                 return recovered
             if record.get("status") == "running" and not (event.get("recovery") or event.get("message_execution")):
                 # The original start may have reached the model before a crash.
@@ -1736,7 +1805,9 @@ class Bridge:
                                 if response is not None:
                                     client.send({"id": message["id"], "result": response})
                                     continue
-                            if event.get("leader_check"):
+                            question = method == "item/tool/requestUserInput"
+                            recipient = self.question_recipient(event) if question else None
+                            if event.get("leader_check") or (question and not recipient):
                                 # An internal check has no interactive participant.
                                 result = {"decision": "decline"}
                                 if method == "item/tool/requestUserInput":
@@ -1760,11 +1831,12 @@ class Bridge:
                                 } for question in params.get("questions", [])]
                                 self.matrix.send_content(event["room_id"], {
                                     "msgtype": "m.text", "body": "\n".join(question["question"] for question in questions),
+                                    "m.mentions": {"user_ids": [recipient]},
                                     "org.agentteams.run": {"version": "1", "blocks": [{
                                         "type": "confirmation", "tool_name": "ask_human",
                                         "confirmation_id": confirmation_id, "questions": questions,
                                         "reply_format": "com.agentteams.answer", "status": "pending",
-                                        "requested_of": event["sender"],
+                                        "requested_of": recipient,
                                         "expires_at": int((time.time() + (max(0, deadline - time.monotonic()) if deadline is not None else 3600)) * 1000),
                                     }]},
                                 }, f"codex:{event['event_id']}:request:{request_id}")
@@ -1864,9 +1936,9 @@ class Bridge:
                                 replied = bool(answer and answer.strip() not in {"", "NO_REPLY"})
                                 return answer
                             answer = final_answer(answers, allow_empty=allow_empty_reply)
-                            if event.get("leader_intake"):
+                            if private_inspection(event) or event.get("leader_intake"):
                                 from leader_room_input import leader_result
-                                answer = leader_result(answer, allow_unmarked=True)
+                                answer = leader_result(answer, allow_unmarked=not private_inspection(event))
                                 leader_answer = answer
                             replied = answer.strip() not in {"", "NO_REPLY"}
                             silent = not task_identity and not replied
@@ -2104,6 +2176,8 @@ class Bridge:
         content = {"msgtype": "m.text", "body": record["answer"],
                    "m.relates_to": {"m.in_reply_to": {"event_id": event_id}},
                    "org.agentteams.run_id": run_id(event), **continuation_reply(event, record)}
+        if private_inspection(event) and not record.get("supplement_event_id"):
+            content.pop("m.relates_to", None)
         if event.get("coordination_session"):
             content["org.agentteams.progress_only"] = True
         else:
@@ -2251,6 +2325,9 @@ class Bridge:
                     trace_event("task.recovery.cache_skipped", task_id=task_id, error_type=type(exc).__name__)
 
     def run(self):
+        # Skill and runtime refresh must not wait for historical task recovery.
+        if os.getenv("AGENTTEAMS_STORAGE_PREFIX"):
+            threading.Thread(target=self.watch_runtime_config, daemon=True).start()
         # Register and recover before accepting Matrix work. A temporary
         # control-plane failure keeps this process available for recovery.
         while not self.stop.is_set():
@@ -2262,8 +2339,6 @@ class Bridge:
                 self.stop.wait(2)
         if self.stop.is_set():
             return
-        if os.getenv("AGENTTEAMS_STORAGE_PREFIX"):
-            threading.Thread(target=self.watch_runtime_config, daemon=True).start()
         threading.Thread(target=self.poll, daemon=True).start()
         if self.managed or self.manager_receipts:
             while not self.stop.is_set() and not self.scan_ready.wait(0.5):
@@ -2281,8 +2356,8 @@ class Bridge:
                     try:
                         self.flush_handoff_context(running)
                         self.recover_tasks(busy_rooms=running)
-                    except (RecoveryConflict, RecoveryUnavailable) as error:
-                        trace_event("task.scan_pending", error_type=type(error).__name__)
+                    except (RecoveryConflict, RecoveryUnavailable, urllib.error.HTTPError) as error:
+                        trace_event("task.scan_pending", error_type=type(error).__name__, http_status=getattr(error, "code", None))
                     next_discovery = time.monotonic() + 5
                 with self.context.lock:
                     self.context.schedule(running)
