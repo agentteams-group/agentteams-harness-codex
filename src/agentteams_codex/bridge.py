@@ -1246,7 +1246,10 @@ class Bridge:
         if task_facts:
             instructions += "\n\n" + task_facts
         delivered, acknowledgements = delivery_context(self.plugin, _role(config), event["room_id"],
-            self.journal.data.setdefault("task_delivery_context", {}))
+            self.journal.data.setdefault("task_delivery_context", {}), event=event, record=record)
+        if _role(config) == "manager" and event.get("filename"):
+            instructions += ("\n\nAnswer only the current request about the attached file. Do not resume or "
+                             "redeliver unrelated work from this room. Only resend earlier results on explicit request.")
         if delivered:
             instructions += "\n\n" + delivered
             record["delivery_context_ack"] = acknowledgements
@@ -2149,6 +2152,9 @@ class Bridge:
             try:
                 self.persist_codex(workspace=workspace)
                 output_transactions = changed_outbox_transactions(workspace, record["outbox_before"], event["room_id"], event_id)
+                if record.get("previously_delivered") and output_transactions:
+                    from .task_protocol import filter_prior_outputs
+                    output_transactions = filter_prior_outputs(record, event, output_transactions, snapshot_outbox(workspace))
                 outputs = list(output_transactions)
                 if not record.get("room_workspace"):
                     sync_output_paths(self.name, workspace, outputs)
