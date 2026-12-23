@@ -28,6 +28,19 @@ def test_mcp_context_is_inherited_by_the_dedicated_child_without_global_env(tmp_
     assert server['default_tools_approval_mode'] == 'approve'
 
 
+def test_persist_prepares_current_task_without_phase_admission(tmp_path):
+    packet = {"id": "notice", "kind": "task_persist", "main_task_id": "main"}
+    event = {"event_id": "$watch", "room_id": "!room:test", "sender": "@leader:test",
+             "_task_protocol_meta": {"teamharness_coordination": packet}}
+    prepare_event = Mock(return_value={"context": {"id": "main"}, "fact": "inspect"})
+    modules = {"task_receipt": SimpleNamespace(), "task_cli": SimpleNamespace(run=Mock()),
+               "task_context": SimpleNamespace(prepare_event=prepare_event, model_context=lambda value: value)}
+    with patch.object(task_protocol, "common", side_effect=lambda _, name: modules[name]):
+        context, fact, _ = task_protocol.prepare_turn(tmp_path, "leader", event)
+    assert context["sources"] == [] and "inspect" in fact
+    assert prepare_event.call_args.args[0] == packet
+
+
 def test_verified_prepare_receipt_sets_only_the_current_turn_working_directory(tmp_path):
     output = tmp_path / 'tasks' / 'exec-one' / 'workspace'
     notification = {'kind': 'task_assigned', 'task_id': 'exec-one'}
