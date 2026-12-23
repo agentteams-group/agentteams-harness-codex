@@ -3,6 +3,7 @@ import importlib
 import asyncio
 import json
 import os
+import re
 from pathlib import Path
 import sys
 
@@ -156,10 +157,58 @@ def native_task_metadata(item):
     return metadata if isinstance(metadata, dict) else {}
 
 
-def delivery_context(plugin, role, room, middle):
+def requests_resend(text):
+    return bool(re.search(r"重发|重新发|再发|补发|再传|\bresend\b|\bsend\b.*\bagain\b", text, re.I))
+
+
+def filter_prior_outputs(record, event, transactions, digests):
+    """Keep new outputs even if their names match, and allow requested resends."""
+    text = event.get("body") or ""
+    if requests_resend(text):
+        return transactions
+    previous = record.get("previously_delivered") or {}
+    return {name: tx for name, tx in transactions.items()
+            if digests.get(name) not in previous or Path(name).name in text}
+
+
+def prior_delivery_versions(page, room, event_id):
+    """Only count confirmed files delivered for a different source in this room."""
+    versions = {}
+    for row in page.get("deliveries") or []:
+        if (not isinstance(row, dict) or row.get("status") != "completed" or row.get("roomId") != room
+                or not row.get("sourceEventId") or row["sourceEventId"] == event_id or not row.get("reportMessageId")):
+            continue
+        for file in row.get("artifacts") or []:
+            if not isinstance(file, dict) or not file.get("messageId"):
+                continue
+            version = file.get("version")
+            if isinstance(version, str) and len(version) == 64:
+                versions[version] = row.get("taskId")
+    return versions
+
+
+def delivery_context(plugin, role, room, middle, *, event=None, record=None):
     if role != "manager" or not os.getenv("AGENTTEAMS_CONTROLLER_URL"):
         return "", {}
-    result = common(plugin, "task_native").invoke({"operation": "delivery_context", "room": room, "middle": middle})
+    native = common(plugin, "task_native")
+    event = event or {}
+    text = event.get("body") or ""
+
+    def read(route):
+        page = native.controller_json(route)
+        if record is not None and event.get("filename") and isinstance(page, dict):
+            versions = prior_delivery_versions(page, room, event["event_id"])
+            if versions:
+                record.setdefault("previously_delivered", {}).update(versions)
+            # Leave unrelated receipts unacknowledged for a relevant future turn.
+            if not requests_resend(text):
+                return dict(page, deliveries=[row for row in page.get("deliveries") or []
+                            if isinstance(row, dict) and (row.get("sourceEventId") == event["event_id"]
+                            or (row.get("taskId") and row["taskId"] in text))])
+        return page
+
+    result = native.invoke({"operation": "delivery_context", "room": room, "middle": middle,
+                            "inputText": text}, get_json=read)
     return "\n\n".join(result["facts"]), result["acknowledgements"]
 
 
