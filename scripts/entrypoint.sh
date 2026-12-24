@@ -10,6 +10,15 @@ source /etc/profile.d/agent-tools-path.sh
 source /opt/agentteams/scripts/lib/agentteams-env.sh
 AGENTTEAMS_WORKER_NAME="${AGENTTEAMS_WORKER_NAME:?AGENTTEAMS_WORKER_NAME is required}"
 WORKER_HOME="${AGENTTEAMS_WORKER_HOME:-/root/agentteams-fs/agents/${AGENTTEAMS_WORKER_NAME}}"
+# Protected turns run as a separate UID that cannot traverse /root.
+if [ -n "${AGENTTEAMS_CODEX_PROMPT_ORIGIN_SIGNER:-}" ] && [ -z "${AGENTTEAMS_WORKER_HOME:-}" ]; then
+    WORKER_HOME=/home/agentteams
+fi
+# Configure storage under the same home that bootstrap and the bridge use.
+export HOME="${WORKER_HOME}"
+if [ -n "${AGENTTEAMS_CODEX_PROMPT_ORIGIN_SIGNER:-}" ]; then
+    export MC_CONFIG_DIR="${MC_CONFIG_DIR:-${HOME}/.mc}"
+fi
 mkdir -p "${WORKER_HOME}/runtime" "${WORKER_HOME}/.codex" "${WORKER_HOME}/workspace" "${WORKER_HOME}/shared"
 
 if ! ensure_mc_credentials || ! agentteams_mc_host_configured; then
@@ -21,7 +30,6 @@ if ! ensure_mc_credentials || ! agentteams_mc_host_configured; then
         "${AGENTTEAMS_FS_ENDPOINT:?}" "${AGENTTEAMS_FS_ACCESS_KEY:?}" "${AGENTTEAMS_FS_SECRET_KEY:?}" >/dev/null
 fi
 
-export HOME="${WORKER_HOME}"
 export CODEX_HOME="${WORKER_HOME}/.codex"
 export TEAMHARNESS_RUNTIME_CONFIG="${WORKER_HOME}/runtime/runtime.yaml"
 export TEAMHARNESS_WORKSPACE="${WORKER_HOME}/workspace"
