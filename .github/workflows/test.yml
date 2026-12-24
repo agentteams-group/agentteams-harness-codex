@@ -32,6 +32,7 @@ jobs:
         run: |
           docker build --build-context at=./at -t codex-harness-test ./harness
           docker run --rm --entrypoint mc codex-harness-test --version
+          docker run --rm -i --network none --entrypoint bash codex-harness-test < harness/tests/protected_entrypoint_smoke.sh
           docker run --rm --user 65534:65534 --entrypoint mc codex-harness-test --version
           docker run --rm --entrypoint agt codex-harness-test worker report-ready --help
           docker run --rm --entrypoint sh \
