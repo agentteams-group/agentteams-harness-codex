@@ -27,6 +27,34 @@ the complete Matrix task flow or the packaged Dashboard. Do not replace the
 patched server with the probe wrapper in a production image. The live check
 requires explicit account owner participation and consumes subscription usage.
 
+## 0.180.0 migration checks
+
+All five patches applied in Dockerfile order to the exact release commit
+`cc8ab2ea5654c15673ca3095fee461c88429a0c3`. On Apple Silicon, Rust 1.100.0
+checked the patched server and test code using the locked V8 revision as a
+local checkout, the verified macOS binding and `RUSTY_V8_SKIP_DOWNLOAD=1`.
+Both commands passed. Two unused imports in upstream session tests emitted
+warnings. Neither command links binaries or executes Rust tests.
+
+```sh
+cargo check --locked -p codex-app-server --bin codex-app-server
+cargo check --locked -p codex-core -p codex-otel --lib --profile test
+```
+
+The Python suite passed with the matching Core worktree (291 tests and
+60 subtests). A network-isolated Linux container using the unmodified 0.180.0
+server passed native input persistence, tool allow/deny and Manager steer/stop
+against a local Responses fixture. Worker steer and stop did not pass with
+that unmodified server. The managed Worker requires the patched active-turn
+receipt. Keep the receipt check enabled.
+
+Before release, build the patched Linux image with the matching Core context
+and run the image fixtures in `.github/workflows/test.yml`, including
+`make direct-control-smoke` for all roles. Repeat authenticated Astra inference
+on that image only with an account owner's participation.
+
+## Offline and live fixtures
+
 Run `bash tests/subscription_offline.sh IMAGE` against a local Python 3.11 Codex
 Harness image to check signed-out behavior and Linux peer restrictions without
 a network or account. The live fixture waits for an explicit trigger file
