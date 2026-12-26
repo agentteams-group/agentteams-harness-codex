@@ -75,6 +75,13 @@ def test_resumed_thread_resets_against_authenticated_catalog():
         cli.subscription_options("default-model")
 
 
+def test_model_rejection_is_safe_for_matrix_and_logs():
+    from agentteams_codex.subscription import public_failure
+    failure = public_failure({"message": "model_not_found", "additionalDetails": "synthetic-private-value"})
+    assert "model_not_found" in failure["message"]
+    assert "synthetic-private-value" not in str(failure)
+
+
 def test_wrong_process_cannot_obtain_grant():
     import struct
     handler = object.__new__(account.Handler)

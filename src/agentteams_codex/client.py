@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 import queue
-from .subscription import member_runtime, turn_grant
+from .subscription import member_runtime, public_failure, turn_grant
 import signal
 import shutil
 import subprocess
@@ -122,6 +122,11 @@ class Client:
                 received_ns = time.monotonic_ns()
                 message = json.loads(line)
                 method = message.get("method")
+                if self.private and method in {"turn/completed", "error"}:
+                    params = message.get("params") or {}
+                    source = params.get("turn") or params
+                    if source.get("error"):
+                        source["error"] = public_failure(source["error"])
                 if self.private and method == "account/chatgptAuthTokens/refresh":
                     # A new turn must re-check the member's current account.
                     self.send({"id": message["id"], "error": {"code": -32000, "message": "reauthorize"}})

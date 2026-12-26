@@ -19,7 +19,7 @@ try:
         stage = "account"
         assert cli.request("account/read", {"refreshToken": False})["account"]["type"] == "chatgpt"
         stage = "thread"
-        thread = cli.open_thread(None, home.parent, None, "Do not use tools. Return only the requested text.")
+        thread = cli.open_thread(None, home.parent, os.environ.get("AT_TEST_MODEL"), "Do not use tools. Return only the requested text.")
         stage = "turn"
         turn = cli.start(thread["id"], "Reply with only the word OK.")
         matched = False
@@ -36,6 +36,8 @@ try:
                     info = error.get("codexErrorInfo")
                     if isinstance(info, dict):
                         info = next(iter(info), "")
+                    if "model_not_found" in str(error) or "not supported when using Codex" in str(error):
+                        stage = "model_not_found"
                     if info in ("usageLimitExceeded", "unauthorized", "httpConnectionFailed", "contextWindowExceeded"):
                         stage = info
                     raise RuntimeError()
@@ -50,4 +52,4 @@ try:
 except Exception as exc:
     result = "FAIL " + stage + " " + type(exc).__name__
 (home.parent / "result").write_text(result)
-time.sleep(300)
+time.sleep(600)
