@@ -71,7 +71,7 @@ def _leader_tool_result(result, failed):
 
 
 class ToolProgress:
-    def __init__(self, matrix, event, run_id, *, defer=False, stream_answer=False, project=None):
+    def __init__(self, matrix, event, run_id, *, defer=False, stream_answer=False, project=None, output=None):
         self.project = project
         self.matrix, self.event, self.run_id = matrix, event, run_id
         self.private_check = bool(event.get("leader_check")) or private_inspection(event)
@@ -94,6 +94,8 @@ class ToolProgress:
         self.digest = ((event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {})
                        .get("kind") == "assistant_digest")
         self.background = self.leader_intake or self.digest
+        watch = getattr(self.files, 'watch_output', None)
+        self.output_changes = watch(output) if watch and output and not self.background and not self.private_check else None
 
     def note_subagent(self, thread, parent):
         identity, nickname = thread.get("id"), thread.get("agentNickname")
@@ -512,15 +514,22 @@ class ToolProgress:
                 status = "failed"
         block = {'type': 'tool_call', 'tool_name': name, 'tool_call_id': identity,
                  'arguments': bounded(arguments if isinstance(arguments, dict) else {'value': arguments}), 'status': status}
-        if kind == 'fileChange' and self.files and not self.leader_intake:
+        if self.output_changes and kind in {'commandExecution', 'fileChange'}:
             if method == 'item/started':
+                self.output_changes.start(identity, command=kind == 'commandExecution')
+            else:
+                changed = self.output_changes.finish(identity, succeeded=status == 'succeeded')
+                if changed:
+                    call['files'] = self.files.snapshots(changed, self.output_changes.root)
+        if kind in {'commandExecution', 'fileChange'} and self.files and not self.leader_intake:
+            if kind == 'fileChange' and method == 'item/started':
                 changes = item.get('changes') or []
                 targets = [entry.get('path') for entry in changes[:32] if isinstance(entry, dict)] if isinstance(changes, list) else []
                 call['files'] = self.files.snapshots(targets, item.get('cwd') or self.project)
             files = call.get('files', [])
             if files:
                 block['file_activity'] = files[0]
-                if call.get('event_id'):
+                if kind == 'fileChange' and call.get('event_id'):
                     block['arguments'] = {'path': files[0]['path']}
                 if len(files) > 1:
                     block['additional_files'] = files[1:]

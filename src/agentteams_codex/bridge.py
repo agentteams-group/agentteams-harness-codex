@@ -1441,7 +1441,8 @@ class Bridge:
                 # The original start may have reached the model before a crash.
                 # Do not repeat shell/MCP side effects when history is uncertain.
                 return "Codex execution was interrupted before its result was saved; it was not replayed. Send a new message to continue."
-            tool_progress = ToolProgress(self.matrix, event, run_id(event), defer=automatic_agent_reply, project=working_directory,
+            tool_progress = ToolProgress(self.matrix, event, run_id(event), defer=automatic_agent_reply,
+                project=working_directory, output=task_output,
                 stream_answer=not (task_identity or event.get("coordination_session") or event["sender"] in self.agent_ids))
             if first_response is not None:
                 try:
