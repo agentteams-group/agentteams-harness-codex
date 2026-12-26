@@ -78,6 +78,20 @@ In gateway mode, the generated Codex configuration disables native web search (`
 
 For [Bailian Responses](https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-responses), set `AGENTTEAMS_BAILIAN_SUMMARY_ROUTES` at deployment to space-separated `base_url#model` entries such as `https://gateway.example/v1#qwen3.8-max`. Only include fixed routes where `response.reasoning_text.delta` carries the provider's displayable summary. Remove the entry before reassigning a route to a different provider. Other routes use these events for timing only. Native summary events remain supported.
 
+### Managed ChatGPT subscription
+
+Use the same image with a subscription-aware Controller and runtime `codex-chatgpt`.
+The Controller pins the image and mounts a private per-resource volume. Only
+the root login process runs the official Codex device flow. Its control endpoint
+verifies Linux peer credentials. The unprivileged bridge can request an ephemeral
+turn grant via its own PID. Tool processes cannot use the login socket. No API
+key, browser callback server or generic inference proxy is required.
+
+Select the member in Dashboard, authorize at OpenAI, then check status. The CLI
+catalog is account-scoped. Omitted model and effort use Codex defaults. Sign out
+before switching accounts and finish active turns first. Use `codex` for gateway
+mode. A local image rebuild is required for this development feature.
+
 For a trusted developer-only ChatGPT-account test, set `CODEX_AUTH_MODE=chatgpt` and mount a credentials file at `CODEX_AUTH_FILE`. The entrypoint copies it to the private Codex state directory; snapshots exclude it. Model catalog entries do not establish account entitlement: a completed inference turn does.
 
 ## Current limits

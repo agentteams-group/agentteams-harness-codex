@@ -57,6 +57,8 @@ COPY configs/requirements.toml /etc/codex/requirements.toml
 RUN python3 -m venv /opt/venv && /opt/venv/bin/pip install --no-cache-dir /opt/agentteams/codex -r /opt/agentteams/scripts/lib/telemetry/requirements.txt \
     && chmod 0755 /usr/local/bin/mc.bin /opt/agentteams/scripts/lib/mc-wrapper.sh \
     && ln -s /opt/agentteams/scripts/lib/mc-wrapper.sh /usr/local/bin/mc
+RUN useradd --uid 10302 --user-group --no-create-home --home-dir /home/member member
+COPY scripts/account.py /opt/at/account.py
 COPY scripts/entrypoint.sh /opt/agentteams/entrypoint.sh
 COPY scripts/agent-tools-path.sh /etc/profile.d/agent-tools-path.sh
 RUN chmod +x /opt/agentteams/entrypoint.sh

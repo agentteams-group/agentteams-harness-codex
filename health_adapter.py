@@ -19,7 +19,7 @@ WIRE = 'responses'
 def configuration():
     home = Path(os.getenv("AGENTTEAMS_WORKER_HOME") or os.environ["HOME"])
     record = Path(os.getenv("TEAMHARNESS_RUNTIME_CONFIG") or home / "runtime/runtime.yaml")
-    if RUNTIME == "codex" and os.getenv("CODEX_AUTH_MODE") == "chatgpt":
+    if os.getenv("AGENTTEAMS_CODEX_SUBSCRIPTION") == "1" or (RUNTIME == "codex" and os.getenv("CODEX_AUTH_MODE") == "chatgpt"):
         raise NotImplementedError("account authentication requires a native account probe")
     if RUNTIME != "openclaw" and record.is_file():
         doc = yaml.safe_load(record.read_text())

@@ -8,6 +8,7 @@ import time
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlsplit
 
+from .subscription import member_runtime
 from .config import _role
 from .native_input import rollout_digest, rollout_path
 from .tool_progress import run_id
@@ -226,7 +227,7 @@ def context_handler(bridge):
             if self.path == "/healthz":
                 ready = bool(bridge.last_sync and time.time() - bridge.last_sync < 90)
                 return self.reply(200 if ready else 503,
-                                  {"ok": ready, "runtime": "codex", "active": bool(bridge.running)})
+                                  {"ok": ready, "runtime": member_runtime(), "active": bool(bridge.running)})
             self.control()
 
         def do_POST(self):
