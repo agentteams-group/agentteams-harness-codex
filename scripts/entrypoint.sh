@@ -56,7 +56,7 @@ for attempt in $(seq 1 12); do
 done
 # An explicit developer-account mount is separate from object-storage state.
 # Your auth.json is never included in a session snapshot.
-if [ "${CODEX_AUTH_MODE:-gateway}" = chatgpt ] && { [ -z "${AGENTTEAMS_CONTROLLER_URL:-}" ] || [ "${AGENTTEAMS_AGENT_ROLE:-worker}" = manager ]; }; then
+if [ "$runtime" = codex ] && [ "${CODEX_AUTH_MODE:-gateway}" = chatgpt ] && { [ -z "${AGENTTEAMS_CONTROLLER_URL:-}" ] || [ "${AGENTTEAMS_AGENT_ROLE:-worker}" = manager ]; }; then
     cp "${CODEX_AUTH_FILE:?CODEX_AUTH_FILE is required in chatgpt mode}" "${CODEX_HOME}/auth.json"
     chmod 600 "${CODEX_HOME}/auth.json"
 fi
