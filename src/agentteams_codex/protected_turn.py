@@ -69,6 +69,12 @@ class ProtectedTurns:
                 os.chown(runtime, 0, 1000)
                 runtime.chmod(0o640)
                 env["TEAMHARNESS_RUNTIME_CONFIG"] = str(runtime)
+                # Stage only this turn's archive under its own UID. Keep the
+                # bridge journal and runtime configuration private.
+                staging = directory / "checkpoint"
+                staging.mkdir(mode=0o700)
+                os.chown(staging, uid, 1000)
+                env["AGENTTEAMS_CODEX_CHECKPOINT_DIR"] = str(staging)
                 returns = directory / "native-tool-returns"
                 returns.mkdir(mode=0o700)
                 os.chown(returns, uid, 1000)
