@@ -48,10 +48,27 @@ against a local Responses fixture. Worker steer and stop did not pass with
 that unmodified server. The managed Worker requires the patched active-turn
 receipt. Keep the receipt check enabled.
 
-Before release, build the patched Linux image with the matching Core context
-and run the image fixtures in `.github/workflows/test.yml`, including
-`make direct-control-smoke` for all roles. Repeat authenticated Astra inference
-on that image only with an account owner's participation.
+## Patched Linux ARM64 check
+
+The local ARM64 check compiled the patched App Server with Rust 1.99.1 and
+the pinned Linux V8 artifacts. The runtime reused an existing Debian 12 image
+layer, with the CLI, server, Harness, transport and TeamHarness assets replaced.
+This check does not cover a clean release build or other architectures.
+
+The 0.180.0 task runner emits `session_task.run` from
+`codex_core::tasks::worker`. Keep that span in the trace filter so model and
+tool observations retain the caller's trace ID. The request boundary is now
+`op.dispatch.turn_input`. Both capture modes passed the native trace fixture.
+
+The managed Worker, Leader and Manager all passed the in-flight supplement and
+stop fixtures. The Matrix checks use run-scoped Dashboard controls. A supplement
+must preserve the running tool and link the original run's completion to the
+reply to the supplement. A stop must interrupt the command before its final
+side effect, even after its original deadline.
+
+The gateway check uses a separate Qwen account. It cannot certify Astra against
+the patched binary. Repeat authenticated Astra inference on a release build only
+with an account owner's participation.
 
 ## Offline and live fixtures
 

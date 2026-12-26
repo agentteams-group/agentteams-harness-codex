@@ -17,7 +17,7 @@ from native_task_protocol_smoke import Collector
 TRACE_ID = '123456789012345678901234567890ab'
 OBSERVATIONS = {'gen_ai.chat', 'tool.execute'}
 BOUNDARIES = {
-    'op.dispatch.user_input',
+    'op.dispatch.turn_input',
     'op.dispatch.shutdown',
     'run_turn',
     'session_task.run',
