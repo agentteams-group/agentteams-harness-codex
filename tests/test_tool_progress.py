@@ -204,6 +204,15 @@ class ToolProgressTests(unittest.TestCase):
         for internal in ("child1", "child2", "PRIVATE OUTPUT", "Outside"):
             self.assertNotIn(internal, serialized)
 
+    def test_multiple_files_share_a_single_native_item(self):
+        item = {"type": "fileChange", "id": "multi", "changes": [{"path": "a.py"}, {"path": "b.py"}]}
+        self.progress.update("item/started", item)
+        self.progress.update("item/completed", {**item, "status": "completed"})
+        block = self.content()["m.new_content"]["org.agentteams.run"]["blocks"][0]
+        self.assertEqual(block["file_activity"]["path"], "a.py")
+        self.assertEqual(block["additional_files"], [{"path": "b.py"}])
+        self.assertEqual(block["tool_call_id"], "multi")
+
     def test_mcp_result_error_and_file_changes_use_public_protocol(self):
         item = {"type": "mcpToolCall", "id": "mcp1", "server": "teamharness", "tool": "task", "arguments": {"action": "begin"}}
         self.progress.update("item/started", item)
