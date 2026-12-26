@@ -1,6 +1,7 @@
 """Durable Matrix ingress and Codex execution, using pinned AT transport assets."""
 
 import json
+import fcntl
 import hashlib
 from .topics import discover_topics, manager_context
 from concurrent.futures import ThreadPoolExecutor
@@ -31,7 +32,7 @@ from .chat_context import ChatContext, context_handler
 from .client import Client, CodexError, RequestRejected, collect_answer, completed_answer, final_answer
 from .native_input import completed_commands, rollout_digest, checkpoint_rows_present, saved_message
 from .input_barrier import InputBarrier, ENV as BARRIER_ENV
-from .admission import Scope as NativeScope, ENV as SCOPE_ENV, COMMAND_ENV as ADMISSION_COMMAND_ENV, locked
+from .admission import Scope as NativeScope, ENV as SCOPE_ENV, COMMAND_ENV as ADMISSION_COMMAND_ENV
 from .managed_matrix import ManagedMatrix, session_workspace, turn_slot
 from .tool_hook import require_hooks
 from .tool_progress import private_inspection, ToolProgress, continuation_reply, run_id
@@ -268,13 +269,17 @@ def snapshot_codex(home, destination):
 
 
 def persist_native_state(home, archive):
-    # The native admission subprocess and all room turns upload the same
-    # archive. Hold one interprocess lock until the upload finishes.
-    with locked(archive):
+    # Protected turns stage under a different UID and directory. Serialize
+    # snapshots and uploads on the shared Codex home inode across all callers.
+    fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
         snapshot_codex(home, archive)
         prefix = os.getenv("AGENTTEAMS_STORAGE_PREFIX")
         if prefix:
             mc("cp", str(archive), f"{prefix}/agents/{os.environ['AGENTTEAMS_WORKER_NAME']}/runtime/{archive.name}")
+    finally:
+        os.close(fd)
 
 
 def restore_codex(archive, home):
