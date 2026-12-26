@@ -108,6 +108,25 @@ PROGRESS_INSTRUCTIONS = (
 )
 
 
+def reporting_context(event, agents):
+    """Resolve only the transport sender. Never reuse a prior room participant's zone."""
+    room, sender = event.get("room_id", ""), event.get("sender", "")
+    if not room.startswith("!") or not sender.startswith("@") or sender in agents:
+        return ""
+    from task_coordination import controller_json
+    query = urllib.parse.urlencode({"room": room, "sender": sender})
+    try:
+        data = controller_json("chat/timezone?" + query)
+        zone = data.get("effectiveTimezone") if isinstance(data, dict) else None
+        if isinstance(zone, str) and re.fullmatch(r"[a-zA-Z0-9_+./-]{1,128}", zone):
+            return (f"Current sender's verified reporting timezone for this turn: {zone}. "
+                    "Use this fresh lookup for dates and times unless explicitly asked for another zone. "
+                    "Include the zone when reporting a time.\n")
+    except (OSError, ValueError, KeyError):
+        pass
+    return "Sender timezone lookup failed. Label times UTC unless an explicit zone was requested.\n"
+
+
 def parse_first_response(response):
     marker, _, body = response.strip().partition("\n")
     body = body.strip()
@@ -1363,6 +1382,10 @@ class Bridge:
                      + json.dumps(summary, ensure_ascii=False))
         if message_context and text.startswith("> <@"):
             text = re.sub(r"^(?:> [^\r\n]*\r?\n)+\r?\n", "", text, count=1)
+        time_context = ""
+        if os.getenv("AGENTTEAMS_CONTROLLER_URL"):
+            time_context = reporting_context(event, self.agent_ids | {self.user_id})
+            message_context = time_context + message_context
         binding = "" if intake and intake.get("taskId") else creation_hint(task_context)
         if event.get("leader_intake") or event.get("room_history") or binding:
             message_context += binding + "Original human message follows:\n"
@@ -1397,7 +1420,7 @@ class Bridge:
                 and event["kind"] == "text" and len(text) <= 160 and environment["CODEX_GATEWAY_KEY"]):
             first_response = SUPPLEMENT_FEEDBACK_POOL.submit(
                 supplement_feedback, (responses_gateway(config), environment["CODEX_GATEWAY_KEY"], model, "responses"),
-                {"message": text}, instructions=FIRST_RESPONSE_INSTRUCTIONS)
+                {"message": text}, instructions=time_context + FIRST_RESPONSE_INSTRUCTIONS)
             response_deadline = time.monotonic() + 1.8
         origin_revoked = threading.Event()
         with self.group_typing(event) as next_typing_update, InputBarrier() as input_barrier, self.native_client(

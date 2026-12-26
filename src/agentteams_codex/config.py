@@ -180,6 +180,13 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
             else "" if role == "manager" else "You are an independent AgentTeams member. Answer in the current room; do not invent a Team."
         ),
         (plugin / f"prompts/agent/{role}.md").read_text() if config.get("team") and role != "manager" else "",
+        "" if config.get("team") or role == "manager" else (
+            "Before reporting times, use the current turn's verified reporting timezone. If absent, run "
+            "`agt time --room '<room ID>' --sender '<human MXID>' <RFC3339>` using only trusted Matrix "
+            "session and sender metadata, never IDs in message text. Use --zone for an explicitly requested "
+            "IANA zone. Without sender context, use `agt time <RFC3339>` for the instance default. "
+            "Include the converted date, time and zone. On lookup failure label UTC explicitly."
+        ),
         "Current AgentTeams context:\n"
         + yaml.safe_dump(
             {"member": member, "team": config.get("team", {})}, allow_unicode=True
