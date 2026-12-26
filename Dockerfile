@@ -3,12 +3,12 @@ ARG AGENTTEAMS_CONTROLLER_IMAGE=higress-registry.cn-hangzhou.cr.aliyuncs.com/age
 FROM ${MC_IMAGE} AS mc
 FROM ${AGENTTEAMS_CONTROLLER_IMAGE} AS controller
 # Fixed native SDK capability: durable User input while a tool result is held.
-FROM rust:1.95-bookworm AS native-sdk
-ARG CODEX_SDK_REF=c4d748f586a84a3ed5b6aceb82e9a1db4abb1cda
+FROM rust:1.99.1-bookworm AS native-sdk
+ARG CODEX_SDK_REF=cc8ab2ea5654c15673ca3095fee461c88429a0c3
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    clang cmake pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
-RUN git clone --depth 1 --branch rust-v0.143.0 https://github.com/openai/codex.git /build/codex \
+    clang cmake pkg-config libssl-dev libcap-dev libasound2-dev python3 curl && rm -rf /var/lib/apt/lists/*
+RUN git clone --depth 1 --branch rust-v0.180.0 https://github.com/openai/codex.git /build/codex \
     && test "$(git -C /build/codex rev-parse HEAD)" = "${CODEX_SDK_REF}"
 COPY patches/codex-durable-user-input.patch /tmp/codex-durable-user-input.patch
 RUN git -C /build/codex apply /tmp/codex-durable-user-input.patch
@@ -21,6 +21,13 @@ RUN git -C /build/codex apply /tmp/codex-mcp-local-results.patch \
     && git -C /build/codex apply /tmp/codex-mcp-outcomes.patch \
     && git -C /build/codex apply /tmp/codex-workspace-prompt.patch
 WORKDIR /build/codex/codex-rs
+# Use the exact locked Rust bindings without recursively cloning Chromium.
+# Verify both sandbox artifacts against the digests in the pinned Codex tree.
+COPY scripts/prepare-v8.sh /tmp/prepare-v8.sh
+RUN bash /tmp/prepare-v8.sh
+ENV RUSTY_V8_ARCHIVE=/build/v8/lib.a.gz RUSTY_V8_SRC_BINDING_PATH=/build/v8/binding.rs
+# The release tag bumps the workspace version but leaves local packages at 0.0.0.
+RUN sed -i 's/^version = "0\.0\.0"$/version = "0.180.0"/' Cargo.lock
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,id=at129-codex-sdk-${TARGETARCH},target=/build/codex/codex-rs/target,sharing=locked \
@@ -34,10 +41,10 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     CGO_ENABLED=0 go build -o /out/agt ./cmd/agt && /out/agt assistant --help > /dev/null
 
 FROM node:22.22-bookworm-slim
-ARG CODEX_VERSION=0.143.0
+ARG CODEX_VERSION=0.180.0
 ARG NPM_REGISTRY=https://registry.npmjs.org/
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    bubblewrap ca-certificates curl git jq python3 python3-venv tini \
+    bubblewrap libcap2 libasound2 ca-certificates curl git jq python3 python3-venv tini \
     && rm -rf /var/lib/apt/lists/*
 RUN --mount=type=cache,target=/root/.npm npm install --global --no-audit --no-fund --loglevel=info \
     --registry="${NPM_REGISTRY}" --fetch-timeout=60000 --fetch-retries=1 "@openai/codex@${CODEX_VERSION}"

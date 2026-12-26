@@ -85,7 +85,7 @@ class Account:
                     if row.get("hidden") or not re.fullmatch("[a-z0-9][a-z0-9._-]{0,95}", model):
                         continue
                     efforts = [e["reasoningEffort"] for e in row.get("supportedReasoningEfforts", [])
-                               if e.get("reasoningEffort") in {"low", "medium", "high", "xhigh"}]
+                               if e.get("reasoningEffort") in {"low", "medium", "high", "xhigh", "max", "ultra", "persistent"}]
                     models.append({"id": model, "name": model, "efforts": efforts})
                 cursor = page.get("nextCursor")
                 if not cursor:

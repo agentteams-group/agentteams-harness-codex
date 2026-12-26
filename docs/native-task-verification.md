@@ -1,13 +1,13 @@
 The public Task business contract stays in the pinned AgentTeams Core context.
 This adapter binds one dedicated native App Server/MCP process to a trusted turn.
 
-The baseline native fixture uses the published Codex 0.143.0 binary and an own
+The original baseline fixture used the published Codex 0.143.0 binary and a
 local Responses endpoint, fake CLI executable and OTLP Collector. It exercises
 real SDK tool discovery, source binding, framework receipts, no-effect validation
 and content-free native telemetry. It is not a model/team certification run.
 
 `patches/codex-durable-user-input.patch` targets the exact official SDK commit
-`c4d748f586a84a3ed5b6aceb82e9a1db4abb1cda` (rust-v0.143.0). Its optional
+`cc8ab2ea5654c15673ca3095fee461c88429a0c3` (rust-v0.180.0). Its optional
 `thread/inject_items.persistToActiveTurn` capability accepts only text User
 messages for that exact active Regular turn, appends native history and flushes
 rollout before returning `persistedToActiveTurn`. Default injection behavior is

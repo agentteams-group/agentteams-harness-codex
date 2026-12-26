@@ -11,7 +11,7 @@ Matrix was involved.
 
 | Component | Observed result |
 | --- | --- |
-| Pinned 0.143.0 | Login succeeded. Five models appeared. The default gpt-5.5, gpt-5.4-mini and gpt-5.3-codex returned model_not_found. The official CLI also rejected its default model directly. |
+| Previous 0.143.0 | Login succeeded. Five models appeared. The default gpt-5.5, gpt-5.4-mini and gpt-5.3-codex returned model_not_found. The official CLI also rejected its default model directly. |
 | Official 0.180.0 | Login succeeded. Nine models appeared. The App Server accepted gpt-6.3-astra, the turn context recorded that exact model and the final answer matched OK. |
 | Cleanup | Both login checks returned signed out after logout. No auth file remained in either home and the disposable containers were removed. |
 
