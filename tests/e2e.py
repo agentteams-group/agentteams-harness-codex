@@ -453,24 +453,25 @@ def collaborate():
         f"This is a lightweight collaboration check. Use your TeamHarness message tool to ask {target} in this room to calculate 17 * 19 and reply {worker_marker}. Mention that member explicitly. When the member's answer arrives, reply exactly {marker}. Do not create a project or task for this check.",
         mentioned_user_ids=[sender],
     )
-    result = wait_for(
-        lambda: next(
-            (
-                item["event_id"]
-                for item in messages(data["teamRoomID"])
-                if item.get("sender") == sender
-                and marker in item.get("content", {}).get("body", "")
-            ),
-            None,
-        ),
-        240,
-    )
-    assert any(
-        item.get("sender") == target
-        and worker_marker in item.get("content", {}).get("body", "")
-        for item in messages(data["teamRoomID"])
-    )
-    return result
+
+    def ordered_results():
+        # The leader can quote the expected marker while describing the plan.
+        # Only count a final response sent after the worker supplied the result.
+        worker_event = None
+        for item in reversed(messages(data["teamRoomID"])):
+            content = item.get("content", {})
+            if (content.get("org.agentteams.progress_only")
+                    or content.get("org.agentteams.answer_preview")
+                    or "m.new_content" in content):
+                continue
+            body = content.get("body", "")
+            if item.get("sender") == target and worker_marker in body:
+                worker_event = item["event_id"]
+            elif worker_event and item.get("sender") == sender and marker in body:
+                return {"worker": worker_event, "leader": item["event_id"]}
+        return False
+
+    return wait_for(ordered_results, 240)
 
 
 check("leader-delegates-worker-replies-leader-aggregates", collaborate)
