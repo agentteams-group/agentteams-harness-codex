@@ -71,7 +71,8 @@ def _leader_tool_result(result, failed):
 
 
 class ToolProgress:
-    def __init__(self, matrix, event, run_id, *, defer=False, stream_answer=False):
+    def __init__(self, matrix, event, run_id, *, defer=False, stream_answer=False, project=None):
+        self.project = project
         self.matrix, self.event, self.run_id = matrix, event, run_id
         self.private_check = bool(event.get("leader_check")) or private_inspection(event)
         self.calls = {}
@@ -515,7 +516,7 @@ class ToolProgress:
             if method == 'item/started':
                 changes = item.get('changes') or []
                 targets = [entry.get('path') for entry in changes[:32] if isinstance(entry, dict)] if isinstance(changes, list) else []
-                call['files'] = self.files.snapshots(targets, item.get('cwd'))
+                call['files'] = self.files.snapshots(targets, item.get('cwd') or self.project)
             files = call.get('files', [])
             if files:
                 block['file_activity'] = files[0]
