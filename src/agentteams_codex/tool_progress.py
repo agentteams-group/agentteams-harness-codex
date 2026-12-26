@@ -5,6 +5,11 @@ import time
 
 from run_progress import progress_text, progress_value as bounded
 
+try:
+    from run_file_activity import FileActivity
+except ImportError:  # Older Core build contexts
+    FileActivity = None
+
 FIRST_ANSWER_FLUSH_NS = 100_000_000
 FIRST_TEXT_FLUSH_NS = 500_000_000
 TEXT_FLUSH_NS = 2_000_000_000
@@ -66,10 +71,12 @@ def _leader_tool_result(result, failed):
 
 
 class ToolProgress:
-    def __init__(self, matrix, event, run_id, *, defer=False, stream_answer=False):
+    def __init__(self, matrix, event, run_id, *, defer=False, stream_answer=False, project=None, output=None):
+        self.project = project
         self.matrix, self.event, self.run_id = matrix, event, run_id
         self.private_check = bool(event.get("leader_check")) or private_inspection(event)
         self.calls = {}
+        self.files = FileActivity() if FileActivity else None
         self.subagents = {}
         self.child_slots = {}
         self.live_children = {}
@@ -87,6 +94,8 @@ class ToolProgress:
         self.digest = ((event.get("_task_protocol_meta") or {}).get("teamharness_coordination", {})
                        .get("kind") == "assistant_digest")
         self.background = self.leader_intake or self.digest
+        watch = getattr(self.files, 'watch_output', None)
+        self.output_changes = watch(output) if watch and output and not self.background and not self.private_check else None
 
     def note_subagent(self, thread, parent):
         identity, nickname = thread.get("id"), thread.get("agentNickname")
@@ -505,6 +514,25 @@ class ToolProgress:
                 status = "failed"
         block = {'type': 'tool_call', 'tool_name': name, 'tool_call_id': identity,
                  'arguments': bounded(arguments if isinstance(arguments, dict) else {'value': arguments}), 'status': status}
+        if self.output_changes and kind in {'commandExecution', 'fileChange'}:
+            if method == 'item/started':
+                self.output_changes.start(identity, command=kind == 'commandExecution')
+            else:
+                changed = self.output_changes.finish(identity, succeeded=status == 'succeeded')
+                if changed:
+                    call['files'] = self.files.snapshots(changed, self.output_changes.root)
+        if kind in {'commandExecution', 'fileChange'} and self.files and not self.leader_intake:
+            if kind == 'fileChange' and method == 'item/started':
+                changes = item.get('changes') or []
+                targets = [entry.get('path') for entry in changes[:32] if isinstance(entry, dict)] if isinstance(changes, list) else []
+                call['files'] = self.files.snapshots(targets, item.get('cwd') or self.project)
+            files = call.get('files', [])
+            if files:
+                block['file_activity'] = files[0]
+                if kind == 'fileChange' and call.get('event_id'):
+                    block['arguments'] = {'path': files[0]['path']}
+                if len(files) > 1:
+                    block['additional_files'] = files[1:]
         if 'started_at' in call:
             block['started_at'] = call['started_at']
         if status != 'running':
@@ -561,6 +589,8 @@ class ToolProgress:
         if call.get('event_id'):
             content = {**content, 'm.new_content': content,
                        'm.relates_to': {'rel_type': 'm.replace', 'event_id': call['event_id']}}
+            if block.get('file_activity'):
+                content.pop('org.agentteams.run', None)
         event_id = self._publish(("tool", identity), content,
             f"codex:{self.event['event_id']}:{self.run_id}:tool:{identity}:{method}")
         if not call.get('event_id') and event_id:

@@ -204,6 +204,33 @@ class ToolProgressTests(unittest.TestCase):
         for internal in ("child1", "child2", "PRIVATE OUTPUT", "Outside"):
             self.assertNotIn(internal, serialized)
 
+    def test_real_shell_write_uses_the_completion_event_only(self):
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            progress = ToolProgress(self.matrix, self.event, "shell", project=root, output=root)
+            if not progress.output_changes:
+                self.skipTest('requires task output observation')
+            item = {'id': 'shell', 'type': 'commandExecution', 'command': 'printf hello > example.txt'}
+            progress.update('item/started', item)
+            self.assertNotIn('file_activity', json.dumps(self.content()))
+            subprocess.run(['sh', '-c', item['command']], cwd=root, check=True)
+            progress.update('item/completed', {**item, 'exitCode': 0, 'status': 'completed'})
+            block = self.content()['m.new_content']['org.agentteams.run']['blocks'][0]
+            self.assertEqual(block['file_activity']['path'], 'example.txt')
+            self.assertEqual(block['arguments']['command'], item['command'])
+            self.assertEqual(self.matrix.send_content.call_count, 2)
+
+    def test_multiple_files_share_a_single_native_item(self):
+        item = {"type": "fileChange", "id": "multi", "changes": [{"path": "a.py"}, {"path": "b.py"}]}
+        self.progress.update("item/started", item)
+        self.progress.update("item/completed", {**item, "status": "completed"})
+        block = self.content()["m.new_content"]["org.agentteams.run"]["blocks"][0]
+        self.assertEqual(block["file_activity"]["path"], "a.py")
+        self.assertEqual(block["additional_files"], [{"path": "b.py"}])
+        self.assertEqual(block["tool_call_id"], "multi")
+
     def test_mcp_result_error_and_file_changes_use_public_protocol(self):
         item = {"type": "mcpToolCall", "id": "mcp1", "server": "teamharness", "tool": "task", "arguments": {"action": "begin"}}
         self.progress.update("item/started", item)

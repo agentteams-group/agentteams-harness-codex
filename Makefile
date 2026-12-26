@@ -1,4 +1,4 @@
-AT_REF ?= 89d01b83df50fee09a8e9956ded2ef306e250458
+AT_REF ?= 94392a5b391e443c4b9957a1abad944f97a500f7
 AT_SOURCE ?= ../AgentTeams
 AT_CONTEXT ?= https://github.com/agentscope-ai/AgentTeams.git\#$(AT_REF)
 IMAGE ?= ghcr.io/agentteams-group/agentteams-harness-codex
