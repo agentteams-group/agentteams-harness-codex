@@ -55,6 +55,8 @@ def main():
                             break
                         time.sleep(.05)
                 bridge = Bridge.__new__(Bridge)
+                bridge.agent_tools = None
+                bridge.config_lock = threading.RLock()
                 bridge.home, bridge.workspace, bridge.plugin = home, workspace, plugin
                 bridge.config, bridge.user_id = config, '@fixture:test'
                 bridge.runtime_path = root / 'runtime' / 'runtime.yaml'

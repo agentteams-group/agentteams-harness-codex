@@ -76,6 +76,25 @@ class ConfigTests(unittest.TestCase):
         self.assertIn("trusted Matrix", instructions)
         self.assertNotIn("team contract", instructions)
 
+    def test_chatgpt_account_defaults_and_member_overrides(self):
+        self.config["member"]["runtime"] = "codex-chatgpt"
+        self.config["desired"].pop("model")
+        home = self.root / ".codex"
+        with patch.dict(os.environ, {"AGENTTEAMS_CODEX_SUBSCRIPTION": "1",
+                                     "CODEX_MODEL": "gateway", "CODEX_BASE_URL": "https://gateway"}, clear=True):
+            for role in ("worker", "team_leader", "manager"):
+                self.config["member"]["role"] = role
+                for model, effort in [("gpt-5.4", "high"), ("", "")]:
+                    self.config["desired"].update(nativeModel=model, nativeEffort=effort)
+                    selected, _ = prepare(self.config, home, self.root / "workspace", self.plugin)
+                    doc = tomllib.loads((home / "config.toml").read_text())
+                    self.assertEqual(selected, model or None)
+                    self.assertEqual(doc.get("model"), model or None)
+                    self.assertEqual(doc.get("model_reasoning_effort"), effort or None)
+                    self.assertEqual(doc["model_provider"], "openai")
+                    self.assertEqual(doc["cli_auth_credentials_store"], "ephemeral")
+                    self.assertNotIn("model_providers", doc)
+
     def test_agent_tools_can_resume_after_room_directory_is_gone(self):
         home = self.root / ".codex"
         with patch.dict(os.environ, {}, clear=True):

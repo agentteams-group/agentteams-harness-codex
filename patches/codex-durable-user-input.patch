@@ -1,1169 +1,16 @@
-diff --git a/codex-rs/Cargo.lock b/codex-rs/Cargo.lock
-index 0d4d3c3..7951738 100644
---- a/codex-rs/Cargo.lock
-+++ b/codex-rs/Cargo.lock
-@@ -394,7 +394,7 @@ checksum = "7f202df86484c868dbad7eaa557ef785d5c66295e41b460ef922eca0723b842c"
- 
- [[package]]
- name = "app_test_support"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "base64 0.22.1",
-@@ -1864,7 +1864,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-agent-graph-store"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-protocol",
-  "codex-state",
-@@ -1878,7 +1878,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-agent-identity"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "base64 0.22.1",
-@@ -1897,7 +1897,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-analytics"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-app-server-protocol",
-  "codex-git-utils",
-@@ -1918,7 +1918,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-ansi-escape"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "ansi-to-tui",
-  "ratatui",
-@@ -1927,7 +1927,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-api"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "assert_matches",
-@@ -1961,7 +1961,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-app-server"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "app_test_support",
-@@ -2054,7 +2054,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-app-server-client"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-app-server",
-  "codex-app-server-protocol",
-@@ -2081,7 +2081,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-app-server-daemon"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "codex-app-server-protocol",
-@@ -2102,7 +2102,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-app-server-protocol"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "clap",
-@@ -2130,7 +2130,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-app-server-test-client"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "clap",
-@@ -2152,7 +2152,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-app-server-transport"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "axum",
-@@ -2194,7 +2194,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-apply-patch"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "assert_cmd",
-@@ -2214,7 +2214,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-arg0"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "codex-apply-patch",
-@@ -2234,7 +2234,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-async-utils"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "pretty_assertions",
-  "tokio",
-@@ -2243,7 +2243,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-aws-auth"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "aws-config",
-  "aws-credential-types",
-@@ -2258,7 +2258,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-backend-client"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "codex-api",
-@@ -2275,7 +2275,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-backend-openapi-models"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "serde",
-  "serde_json",
-@@ -2284,7 +2284,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-bwrap"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "cc",
-  "libc",
-@@ -2293,7 +2293,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-chatgpt"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "clap",
-@@ -2314,7 +2314,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-cli"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "app_test_support",
-@@ -2391,7 +2391,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-client"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-http-client",
-  "eventsource-stream",
-@@ -2403,7 +2403,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-cloud-config"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "base64 0.22.1",
-  "chrono",
-@@ -2427,7 +2427,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-cloud-tasks"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "chrono",
-@@ -2458,7 +2458,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-cloud-tasks-client"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "chrono",
-@@ -2472,7 +2472,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-cloud-tasks-mock-client"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "chrono",
-  "codex-cloud-tasks-client",
-@@ -2481,7 +2481,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-code-mode"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-code-mode-protocol",
-  "codex-protocol",
-@@ -2497,7 +2497,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-code-mode-host"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "codex-code-mode",
-@@ -2513,7 +2513,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-code-mode-protocol"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-protocol",
-  "pretty_assertions",
-@@ -2525,11 +2525,11 @@ dependencies = [
- 
- [[package]]
- name = "codex-collaboration-mode-templates"
--version = "0.0.0"
-+version = "0.143.0"
- 
- [[package]]
- name = "codex-config"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "base64 0.22.1",
-@@ -2577,7 +2577,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-connectors"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "codex-config",
-@@ -2595,7 +2595,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-connectors-extension"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-connectors",
-  "codex-core-plugins",
-@@ -2607,7 +2607,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-context-fragments"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-protocol",
-  "codex-utils-string",
-@@ -2615,7 +2615,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-core"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "arc-swap",
-@@ -2741,7 +2741,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-core-api"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-analytics",
-  "codex-app-server-protocol",
-@@ -2761,7 +2761,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-core-plugins"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "chrono",
-@@ -2808,7 +2808,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-core-skills"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "codex-analytics",
-@@ -2842,7 +2842,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-exec"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "assert_cmd",
-@@ -2888,7 +2888,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-exec-server"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "arc-swap",
-@@ -2940,7 +2940,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-exec-server-protocol"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "base64 0.22.1",
-  "codex-file-system",
-@@ -2955,7 +2955,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-execpolicy"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "clap",
-@@ -2972,7 +2972,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-execpolicy-legacy"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "allocative",
-  "anyhow",
-@@ -2992,7 +2992,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-experimental-api-macros"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "proc-macro2",
-  "quote",
-@@ -3001,7 +3001,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-extension-api"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-config",
-  "codex-context-fragments",
-@@ -3015,7 +3015,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-external-agent-migration"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-hooks",
-  "pretty_assertions",
-@@ -3027,7 +3027,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-external-agent-sessions"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "chrono",
-  "codex-app-server-protocol",
-@@ -3041,7 +3041,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-features"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-otel",
-  "codex-protocol",
-@@ -3054,7 +3054,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-feedback"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "codex-login",
-@@ -3068,7 +3068,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-file-search"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "clap",
-@@ -3084,7 +3084,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-file-system"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "bytes",
-  "codex-protocol",
-@@ -3096,7 +3096,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-file-watcher"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "notify",
-  "pretty_assertions",
-@@ -3107,7 +3107,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-git-utils"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "chrono",
-@@ -3132,7 +3132,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-goal-extension"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "chrono",
-@@ -3154,7 +3154,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-guardian"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-core",
-  "codex-extension-api",
-@@ -3163,7 +3163,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-home"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-extension-api",
-  "codex-utils-absolute-path",
-@@ -3174,7 +3174,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-hooks"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "chrono",
-@@ -3197,7 +3197,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-http-client"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "bytes",
-  "codex-utils-cargo-bin",
-@@ -3228,7 +3228,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-image-generation-extension"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "base64 0.22.1",
-  "codex-api",
-@@ -3254,7 +3254,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-install-context"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-utils-absolute-path",
-  "codex-utils-home-dir",
-@@ -3264,7 +3264,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-keyring-store"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "keyring",
-  "tracing",
-@@ -3272,7 +3272,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-linux-sandbox"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "clap",
-  "codex-core",
-@@ -3297,7 +3297,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-lmstudio"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-core",
-  "codex-model-provider-info",
-@@ -3311,7 +3311,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-login"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "base64 0.22.1",
-@@ -3352,7 +3352,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-mcp"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "arc-swap",
-@@ -3387,7 +3387,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-mcp-extension"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-config",
-  "codex-connectors-extension",
-@@ -3412,7 +3412,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-mcp-server"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "codex-arg0",
-@@ -3445,7 +3445,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-memories-extension"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-core",
-  "codex-extension-api",
-@@ -3466,7 +3466,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-memories-read"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-protocol",
-  "codex-shell-command",
-@@ -3476,7 +3476,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-memories-write"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "chrono",
-@@ -3513,7 +3513,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-message-history"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-config",
-  "memchr",
-@@ -3527,7 +3527,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-model-provider"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-agent-identity",
-  "codex-api",
-@@ -3550,7 +3550,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-model-provider-info"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-api",
-  "codex-protocol",
-@@ -3566,7 +3566,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-models-manager"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "chrono",
-  "codex-collaboration-mode-templates",
-@@ -3585,7 +3585,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-network-proxy"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "base64 0.22.1",
-@@ -3621,7 +3621,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-ollama"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "assert_matches",
-  "async-stream",
-@@ -3641,7 +3641,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-otel"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "chrono",
-  "codex-api",
-@@ -3672,7 +3672,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-plugin"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-config",
-  "codex-protocol",
-@@ -3685,7 +3685,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-process-hardening"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "libc",
-  "pretty_assertions",
-@@ -3693,7 +3693,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-prompts"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "codex-context-fragments",
-@@ -3707,7 +3707,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-protocol"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "chardetng",
-@@ -3748,7 +3748,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-realtime-webrtc"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "libwebrtc",
-  "thiserror 2.0.18",
-@@ -3757,7 +3757,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-response-debug-context"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "base64 0.22.1",
-  "codex-api",
-@@ -3768,7 +3768,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-responses-api-proxy"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "clap",
-@@ -3785,7 +3785,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-rmcp-client"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "axum",
-@@ -3826,7 +3826,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-rollout"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "chrono",
-@@ -3850,7 +3850,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-rollout-trace"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "codex-code-mode",
-@@ -3866,7 +3866,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-sandboxing"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "codex-network-proxy",
-@@ -3889,7 +3889,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-secrets"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "age",
-  "anyhow",
-@@ -3910,7 +3910,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-shell-command"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "base64 0.22.1",
-@@ -3931,7 +3931,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-shell-escalation"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "clap",
-@@ -3951,7 +3951,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-skills"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-utils-absolute-path",
-  "include_dir",
-@@ -3960,7 +3960,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-skills-extension"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-core-skills",
-  "codex-exec-server",
-@@ -3982,7 +3982,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-state"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "chrono",
-@@ -4006,7 +4006,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-stdio-to-uds"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "codex-uds",
-@@ -4018,7 +4018,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-terminal-detection"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "pretty_assertions",
-  "tracing",
-@@ -4026,7 +4026,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-test-binary-support"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-arg0",
-  "tempfile",
-@@ -4034,7 +4034,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-thread-manager-sample"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "clap",
-@@ -4045,7 +4045,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-thread-store"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "chrono",
-  "codex-git-utils",
-@@ -4067,7 +4067,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-tools"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-code-mode",
-  "codex-connectors",
-@@ -4091,7 +4091,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-tui"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "app_test_support",
-@@ -4201,7 +4201,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-uds"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "async-io",
-  "pretty_assertions",
-@@ -4213,7 +4213,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-utils-absolute-path"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "dirs",
-  "dunce",
-@@ -4227,14 +4227,14 @@ dependencies = [
- 
- [[package]]
- name = "codex-utils-approval-presets"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-protocol",
- ]
- 
- [[package]]
- name = "codex-utils-cache"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "lru 0.16.3",
-  "sha1 0.10.6",
-@@ -4243,7 +4243,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-utils-cargo-bin"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "assert_cmd",
-  "runfiles",
-@@ -4252,7 +4252,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-utils-cli"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "clap",
-  "codex-protocol",
-@@ -4264,15 +4264,15 @@ dependencies = [
- 
- [[package]]
- name = "codex-utils-elapsed"
--version = "0.0.0"
-+version = "0.143.0"
- 
- [[package]]
- name = "codex-utils-fuzzy-match"
--version = "0.0.0"
-+version = "0.143.0"
- 
- [[package]]
- name = "codex-utils-home-dir"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-utils-absolute-path",
-  "dirs",
-@@ -4282,7 +4282,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-utils-image"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "base64 0.22.1",
-  "codex-utils-cache",
-@@ -4295,7 +4295,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-utils-json-to-toml"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "pretty_assertions",
-  "serde_json",
-@@ -4304,7 +4304,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-utils-oss"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-core",
-  "codex-lmstudio",
-@@ -4314,7 +4314,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-utils-output-truncation"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-protocol",
-  "codex-utils-string",
-@@ -4323,7 +4323,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-utils-path"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-utils-absolute-path",
-  "dunce",
-@@ -4333,7 +4333,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-utils-path-uri"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "base64 0.22.1",
-  "codex-utils-absolute-path",
-@@ -4349,7 +4349,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-utils-plugins"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-exec-server",
-  "codex-utils-absolute-path",
-@@ -4362,7 +4362,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-utils-pty"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "filedescriptor",
-@@ -4378,7 +4378,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-utils-readiness"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "assert_matches",
-  "thiserror 2.0.18",
-@@ -4388,14 +4388,14 @@ dependencies = [
- 
- [[package]]
- name = "codex-utils-rustls-provider"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "rustls",
- ]
- 
- [[package]]
- name = "codex-utils-sandbox-summary"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-core",
-  "codex-model-provider-info",
-@@ -4406,7 +4406,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-utils-sleep-inhibitor"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "core-foundation 0.9.4",
-  "libc",
-@@ -4416,14 +4416,14 @@ dependencies = [
- 
- [[package]]
- name = "codex-utils-stream-parser"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "pretty_assertions",
- ]
- 
- [[package]]
- name = "codex-utils-string"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "pretty_assertions",
-  "regex-lite",
-@@ -4433,14 +4433,14 @@ dependencies = [
- 
- [[package]]
- name = "codex-utils-template"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "pretty_assertions",
- ]
- 
- [[package]]
- name = "codex-v8-poc"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "pretty_assertions",
-  "v8",
-@@ -4448,7 +4448,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-web-search-extension"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "codex-api",
-  "codex-core",
-@@ -4467,7 +4467,7 @@ dependencies = [
- 
- [[package]]
- name = "codex-windows-sandbox"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "base64 0.22.1",
-@@ -4724,7 +4724,7 @@ dependencies = [
- 
- [[package]]
- name = "core_test_support"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "assert_cmd",
-@@ -9110,7 +9110,7 @@ dependencies = [
- 
- [[package]]
- name = "mcp_test_support"
--version = "0.0.0"
-+version = "0.143.0"
- dependencies = [
-  "anyhow",
-  "codex-login",
 diff --git a/codex-rs/app-server-protocol/src/protocol/v2/thread.rs b/codex-rs/app-server-protocol/src/protocol/v2/thread.rs
-index 367a4a6..49f22ff 100644
 --- a/codex-rs/app-server-protocol/src/protocol/v2/thread.rs
 +++ b/codex-rs/app-server-protocol/src/protocol/v2/thread.rs
-@@ -1293,12 +1293,22 @@ pub struct ThreadInjectItemsParams {
+@@ -1983,12 +1983,24 @@
      pub thread_id: String,
      /// Raw Responses API items to append to the thread's model-visible history.
      pub items: Vec<JsonValue>,
+-}
+-
+-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+-#[serde(rename_all = "camelCase")]
+-#[ts(export_to = "v2/")]
+-pub struct ThreadInjectItemsResponse {}
 +    /// Append User messages durably to this exact active regular turn instead
 +    /// of queueing them for later consumption. Intended for a caller holding
 +    /// a tool result until new inputs have reached native history and rollout.
@@ -1171,36 +18,179 @@ index 367a4a6..49f22ff 100644
 +    pub persist_to_active_turn: Option<String>,
 +    /// Trusted framework metadata for subsequently started native spans only.
 +    #[ts(optional = nullable)]
-+    pub span_attributes: Option<std::collections::BTreeMap<String, String>>,
- }
- 
- #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
- #[serde(rename_all = "camelCase")]
- #[ts(export_to = "v2/")]
--pub struct ThreadInjectItemsResponse {}
++    pub span_attributes: Option<std::collections::HashMap<String, String>>,
++}
++
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
++#[serde(rename_all = "camelCase")]
++#[ts(export_to = "v2/")]
 +pub struct ThreadInjectItemsResponse {
++    #[serde(skip_serializing_if = "Option::is_none")]
++    #[ts(optional)]
 +    pub persisted_to_active_turn: Option<String>,
 +}
- 
- #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
- #[serde(rename_all = "camelCase")]
+
+ /// Prepare an approved plan for the first turn of a fresh thread.
+ #[derive(Serialize, Deserialize, Clone, PartialEq, JsonSchema, TS)]
+diff --git a/codex-rs/app-server/tests/suite/v2/dynamic_tool_audio_tests.rs b/codex-rs/app-server/tests/suite/v2/dynamic_tool_audio_tests.rs
+--- a/codex-rs/app-server/tests/suite/v2/dynamic_tool_audio_tests.rs
++++ b/codex-rs/app-server/tests/suite/v2/dynamic_tool_audio_tests.rs
+@@ -165,6 +165,8 @@
+     }
+     if matches!(recording, Recording::Injected) {
+         let inject = app.send_thread_inject_items_request(ThreadInjectItemsParams {
++            persist_to_active_turn: None,
++            span_attributes: None,
+             thread_id: thread.id.clone(),
+             items: vec![json!({
+                 "type":"message", "role":"user",
+diff --git a/codex-rs/app-server/tests/suite/v2/guardian_sync_session_tests.rs b/codex-rs/app-server/tests/suite/v2/guardian_sync_session_tests.rs
+--- a/codex-rs/app-server/tests/suite/v2/guardian_sync_session_tests.rs
++++ b/codex-rs/app-server/tests/suite/v2/guardian_sync_session_tests.rs
+@@ -838,6 +838,8 @@
+             .request(|request_id| ClientRequest::ThreadInjectItems {
+                 request_id,
+                 params: ThreadInjectItemsParams {
++                    persist_to_active_turn: None,
++                    span_attributes: None,
+                     thread_id: thread.id.clone(),
+                     items: vec![
+                         json!({
+@@ -1100,6 +1102,8 @@
+             .request(|request_id| ClientRequest::ThreadInjectItems {
+                 request_id,
+                 params: ThreadInjectItemsParams {
++                    persist_to_active_turn: None,
++                    span_attributes: None,
+                     thread_id: target.id.clone(),
+                     items: items.clone(),
+                 },
+@@ -1139,6 +1143,8 @@
+                 .request(|request_id| ClientRequest::ThreadInjectItems {
+                     request_id,
+                     params: ThreadInjectItemsParams {
++                        persist_to_active_turn: None,
++                        span_attributes: None,
+                         thread_id: thread.id.clone(),
+                         items: vec![json!({"type":"message", "role":"user",
+                             "content":[{"type":"input_text","text":"Worker follow-up"}]})],
+diff --git a/codex-rs/app-server/tests/suite/v2/guardian_v3_sync_tests.rs b/codex-rs/app-server/tests/suite/v2/guardian_v3_sync_tests.rs
+--- a/codex-rs/app-server/tests/suite/v2/guardian_v3_sync_tests.rs
++++ b/codex-rs/app-server/tests/suite/v2/guardian_v3_sync_tests.rs
+@@ -843,6 +843,8 @@
+ ) -> Result<i64> {
+     let inject = app
+         .send_thread_inject_items_request(ThreadInjectItemsParams {
++            persist_to_active_turn: None,
++            span_attributes: None,
+             thread_id: thread_id.to_owned(),
+             items,
+         })
+@@ -957,6 +959,8 @@
+     if resumed {
+         let inject = app
+             .send_thread_inject_items_request(ThreadInjectItemsParams {
++                persist_to_active_turn: None,
++                span_attributes: None,
+                 thread_id: thread.id.clone(),
+                 items: vec![json!({
+                     "type": "message", "role": "user",
+diff --git a/codex-rs/app-server/tests/suite/v2/thread_inject_items.rs b/codex-rs/app-server/tests/suite/v2/thread_inject_items.rs
+--- a/codex-rs/app-server/tests/suite/v2/thread_inject_items.rs
++++ b/codex-rs/app-server/tests/suite/v2/thread_inject_items.rs
+@@ -134,6 +134,8 @@
+
+     let inject_req = mcp
+         .send_thread_inject_items_request(ThreadInjectItemsParams {
++            persist_to_active_turn: None,
++            span_attributes: None,
+             thread_id: thread.id.clone(),
+             items: vec![
+                 serde_json::to_value(&injected_item)?,
+@@ -155,6 +157,8 @@
+     }))?;
+     let inject_req = mcp
+         .send_thread_inject_items_request(ThreadInjectItemsParams {
++            persist_to_active_turn: None,
++            span_attributes: None,
+             thread_id: thread.id.clone(),
+             items: vec![serde_json::to_value(&agent_mail)?],
+         })
+@@ -549,6 +553,8 @@
+                 timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(start_req)).await??;
+             let inject_req = mcp
+                 .send_thread_inject_items_request(ThreadInjectItemsParams {
++                    persist_to_active_turn: None,
++                    span_attributes: None,
+                     thread_id: thread.id.clone(),
+                     items: vec![
+                         injected_item.clone(),
+@@ -680,6 +686,8 @@
+
+     let inject_req = mcp
+         .send_thread_inject_items_request(ThreadInjectItemsParams {
++            persist_to_active_turn: None,
++            span_attributes: None,
+             thread_id: thread.id.clone(),
+             items: vec![injected_value.clone()],
+         })
+diff --git a/codex-rs/app-server/tests/suite/v2/turn_start.rs b/codex-rs/app-server/tests/suite/v2/turn_start.rs
+--- a/codex-rs/app-server/tests/suite/v2/turn_start.rs
++++ b/codex-rs/app-server/tests/suite/v2/turn_start.rs
+@@ -5123,6 +5123,8 @@
+     ] {
+         let direct_inject_req = mcp
+             .send_thread_inject_items_request(ThreadInjectItemsParams {
++                persist_to_active_turn: None,
++                span_attributes: None,
+                 thread_id: child_thread_id.clone(),
+                 items,
+             })
+@@ -5363,6 +5365,8 @@
+     .await;
+     let inject = mcp
+         .send_thread_inject_items_request(ThreadInjectItemsParams {
++            persist_to_active_turn: None,
++            span_attributes: None,
+             thread_id: child_thread_id.clone(),
+             items: vec![agent_mail.clone()],
+         })
+diff --git a/codex-rs/message-board-mcp/src/app_server.rs b/codex-rs/message-board-mcp/src/app_server.rs
+--- a/codex-rs/message-board-mcp/src/app_server.rs
++++ b/codex-rs/message-board-mcp/src/app_server.rs
+@@ -126,6 +126,8 @@
+                 .request(ClientRequest::ThreadInjectItems {
+                     request_id: RequestId::String(uuid::Uuid::new_v4().to_string()),
+                     params: ThreadInjectItemsParams {
++                        persist_to_active_turn: None,
++                        span_attributes: None,
+                         thread_id: recipient.to_string(),
+                         items: vec![serde_json::to_value(notice.to_model_input_item())?],
+                     },
+diff --git a/codex-rs/tui/src/app_server_session.rs b/codex-rs/tui/src/app_server_session.rs
+--- a/codex-rs/tui/src/app_server_session.rs
++++ b/codex-rs/tui/src/app_server_session.rs
+@@ -2419,6 +2419,8 @@
+             .request_typed(ClientRequest::ThreadInjectItems {
+                 request_id,
+                 params: ThreadInjectItemsParams {
++                    persist_to_active_turn: None,
++                    span_attributes: None,
+                     thread_id: thread_id.to_string(),
+                     items,
+                 },
 diff --git a/codex-rs/app-server/README.md b/codex-rs/app-server/README.md
-index 8300c70..4059f67 100644
 --- a/codex-rs/app-server/README.md
 +++ b/codex-rs/app-server/README.md
-@@ -169,7 +169,7 @@ Example with notification opt-out:
- - `thread/backgroundTerminals/terminate` — terminate one running background terminal by app-server `processId` (experimental; requires `capabilities.experimentalApi`); returns whether a process was terminated.
- - `thread/rollback` — deprecated and will be removed soon. Drop the last N turns from the agent’s in-memory context and persist a rollback marker in the rollout so future resumes see the pruned history; returns the updated `thread` (with `turns` populated) on success.
- - `turn/start` — add user input to a thread and begin Codex generation; responds with the initial `turn` object and streams `turn/started`, `item/*`, and `turn/completed` notifications. `clientUserMessageId` is optional; when supplied, the corresponding `userMessage` item echoes it as `clientId`. Experimental `runtimeWorkspaceRoots` replaces the thread-scoped runtime workspace roots used to materialize `:workspace_roots`; paths must be absolute. Prefer experimental `permissions` profile selection by id for permission overrides; the legacy `sandboxPolicy` field is still accepted but cannot be combined with `permissions`. For `collaborationMode`, `settings.developer_instructions: null` means "use built-in instructions for the selected mode". Deprecated experimental `multiAgentMode` is ignored; Ultra reasoning effort selects proactive behavior.
--- `thread/inject_items` — append raw Responses API items to a loaded thread’s model-visible history without starting a user turn; returns `{}` on success.
+@@ -1551,3 +1551,19 @@
+ Poll only while actively presenting this feature (for example, once per minute
+ while the window is visible). Deploy client and app-server versions supporting
+ the read and dismiss contract together.
++
++### Durable active input
++
 +- `thread/inject_items` — append raw Responses API items to a loaded thread’s model-visible history without starting a user turn; returns `persistedToActiveTurn` (null for ordinary queued/history injection).
- - `turn/steer` — add user input to an already in-flight regular turn without starting a new turn; returns the active `turnId` that accepted the input. `clientUserMessageId` is optional; when supplied, the corresponding `userMessage` item echoes it as `clientId`. Review and manual compaction turns reject `turn/steer`.
- - `turn/interrupt` — request cancellation of an in-flight turn by `(thread_id, turn_id)`; success is an empty `{}` response and the turn finishes with `status: "interrupted"`.
- - `thread/realtime/start` — start a thread-scoped realtime session (experimental); pass `outputModality: "text"` or `outputModality: "audio"` to choose model output, optionally pass `model` and, for websocket transport only, `version` to override configured realtime selection for this session only, and pass `includeStartupContext: false` to omit Codex's generated startup context. By default, automatic Codex text follows the protocol's speakable output path. Pass `clientManagedHandoffs: true` to disable automatic Codex response delivery so only the client's explicit append calls produce handoffs. Pass `codexResponsesAsItems: true` to send automatic Codex responses as realtime conversation items instead, and optionally pass `codexResponseItemPrefix` to prepend experiment instructions to those items. For V1 sessions, pass `codexResponseHandoffPrefix` while item mode is disabled to route automatic Codex commentary through `conversation.handoff.append` with that prefix; final answers remain unprefixed. Returns `{}` and streams `thread/realtime/*` notifications. Omit `transport` for the websocket transport, or pass `{ "type": "webrtc", "sdp": "..." }` to create an AVAS/v1 WebRTC session from a browser-generated SDP offer; the remote answer SDP is emitted as `thread/realtime/sdp`. Explicit `version: "v2"` requests are rejected for WebRTC.
-@@ -833,6 +833,19 @@ Invoke a plugin by including a UI mention token such as `@sample` in the text in
- 
- Use `thread/inject_items` to append prebuilt Responses API items to a loaded thread’s prompt history without starting a user turn. These items are persisted to the rollout and included in subsequent model requests. Any `input_image` items must use inline data URLs; remote HTTP(S) image URLs are rejected.
- 
++
 +A framework holding a tool result can set `persistToActiveTurn` to that exact
 +active Regular turn ID. This mode accepts only non-empty User text messages,
 +appends them directly to native history and flushes rollout before returning
@@ -1212,108 +202,98 @@ index 8300c70..4059f67 100644
 +subsequently started spans in that turn after persistence, keeping earlier spans
 +and other turns unchanged. No messages, tool arguments or results are added to
 +telemetry by this API.
-+
-+
- ```json
- { "method": "thread/inject_items", "id": 36, "params": {
-     "threadId": "thr_123",
 diff --git a/codex-rs/app-server/src/request_processors/turn_processor.rs b/codex-rs/app-server/src/request_processors/turn_processor.rs
-index 3ff64cd..a247dbb 100644
 --- a/codex-rs/app-server/src/request_processors/turn_processor.rs
 +++ b/codex-rs/app-server/src/request_processors/turn_processor.rs
-@@ -817,14 +817,25 @@ impl TurnRequestProcessor {
-             .map_err(invalid_request)?;
-         validate_response_item_image_urls(&items)?;
- 
--        thread
--            .inject_response_items(items)
--            .await
--            .map_err(|err| match err {
--                CodexErr::InvalidRequest(message) => invalid_request(message),
--                err => internal_error(format!("failed to inject response items: {err}")),
--            })?;
--        Ok(ThreadInjectItemsResponse {})
+@@ -1297,7 +1297,22 @@
+         }
+         let items = items?;
+
+-        let result = if agent_mail {
 +        let persisted_to_active_turn = params.persist_to_active_turn;
 +        let result = if let Some(turn_id) = persisted_to_active_turn.as_deref() {
++            if agent_mail {
++                return Err(invalid_request(
++                    "agent mail is not direct user input".to_string(),
++                ));
++            }
++            let inputs = items.into_iter().map(|item| item.item).collect::<Vec<_>>();
 +            thread
 +                .persist_user_items_to_active_turn(
 +                    turn_id,
-+                    &items,
++                    &inputs,
 +                    &params.span_attributes.unwrap_or_default(),
 +                )
 +                .await
-+        } else {
-+            thread.inject_response_items(items).await
-+        };
-+        result.map_err(|err| match err {
-+            CodexErr::InvalidRequest(message) => invalid_request(message),
-+            err => internal_error(format!("failed to inject response items: {err}")),
-+        })?;
++        } else if agent_mail {
+             thread
+                 .inject_response_items(items.into_iter().map(|item| item.item).collect())
+                 .await
+@@ -1308,7 +1323,9 @@
+             CodexErrorDetails::InvalidRequest(message) => invalid_request(message.clone()),
+             _ => internal_error(format!("failed to inject response items: {err}")),
+         })?;
+-        Ok(ThreadInjectItemsResponse {})
 +        Ok(ThreadInjectItemsResponse {
 +            persisted_to_active_turn,
 +        })
      }
- 
+
      async fn set_app_server_client_info(
 diff --git a/codex-rs/core/src/client.rs b/codex-rs/core/src/client.rs
-index 0bf33b3..1a67dfe 100644
 --- a/codex-rs/core/src/client.rs
 +++ b/codex-rs/core/src/client.rs
-@@ -1782,6 +1782,12 @@ impl ModelClientSession {
-         responses_metadata: &CodexResponsesMetadata,
+@@ -3080,6 +3080,12 @@
          inference_trace: &InferenceTraceContext,
-     ) -> Result<ResponseStream> {
+     ) -> Result<OpenedModelResponse> {
+         let wire_api = self.client.state.provider.info().wire_api;
 +        if crate::native_admission::MODEL_ADMITTED
 +            .try_with(|_| ())
 +            .is_err()
 +        {
 +            crate::native_admission::invoke(serde_json::json!({"mode":"guard", "threadId":responses_metadata.thread_id,"turnId":responses_metadata.turn_id})).await?;
 +        }
-         let wire_api = self.client.state.provider.info().wire_api;
          match wire_api {
              WireApi::Responses => {
+                 if let Some(generation) = self.client.active_websocket_generation() {
 diff --git a/codex-rs/core/src/codex_thread.rs b/codex-rs/core/src/codex_thread.rs
-index c80268e..534b4e8 100644
 --- a/codex-rs/core/src/codex_thread.rs
 +++ b/codex-rs/core/src/codex_thread.rs
-@@ -465,6 +465,19 @@ impl CodexThread {
-             .await;
-     }
- 
+@@ -350,6 +350,18 @@
+ /// Conduit for the bidirectional stream of messages that compose a thread
+ /// (formerly called a conversation) in Codex.
+ impl CodexThread {
 +    /// Persist User inputs in an exact active regular turn before releasing a tool result.
 +    pub async fn persist_user_items_to_active_turn(
 +        &self,
 +        expected_turn_id: &str,
 +        items: &[ResponseItem],
-+        attributes: &BTreeMap<String, String>,
++        attributes: &std::collections::HashMap<String, String>,
 +    ) -> CodexResult<()> {
-+        self.codex
-+            .session
++        self.session
 +            .persist_user_items_to_active_turn(expected_turn_id, items, attributes)
 +            .await
 +    }
 +
-     /// Record raw Responses API items without starting a new turn.
-     pub async fn inject_response_items(&self, items: Vec<ResponseItem>) -> CodexResult<()> {
-         if items.is_empty() {
+     pub(crate) fn new(
+         session: Arc<Session>,
+         io: SessionIo,
 diff --git a/codex-rs/core/src/lib.rs b/codex-rs/core/src/lib.rs
-index 91ccbd6..aa29dbe 100644
 --- a/codex-rs/core/src/lib.rs
 +++ b/codex-rs/core/src/lib.rs
-@@ -52,6 +52,7 @@ mod hook_runtime;
- mod image_preparation;
- mod installation_id;
- pub(crate) mod landlock;
+@@ -9,6 +9,7 @@
+ mod apps;
+ mod client;
+ mod client_common;
 +mod native_admission;
- pub use landlock::spawn_command_under_linux_sandbox;
- pub(crate) mod mcp;
- mod mcp_skill_dependencies;
+ mod model_request;
+ mod realtime_context;
+ mod realtime_conversation;
 diff --git a/codex-rs/core/src/native_admission.rs b/codex-rs/core/src/native_admission.rs
 new file mode 100644
-index 0000000..7ac6032
 --- /dev/null
 +++ b/codex-rs/core/src/native_admission.rs
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,129 @@
 +//! Optional trusted-host admission at the actual native model boundary.
 +//! No model arguments can select the executable or its native scope.
 +use std::process::Stdio;
@@ -1373,7 +353,7 @@ index 0000000..7ac6032
 +    turn: &Arc<TurnContext>,
 +) -> Result<Option<String>> {
 +    let reply =
-+        invoke(json!({"mode":"prepare","threadId":sess.thread_id,"turnId":turn.sub_id})).await?;
++        invoke(json!({"mode":"prepare","threadId":sess.thread_id(),"turnId":turn.sub_id})).await?;
 +    let receipts = reply["receipts"].as_array().cloned().unwrap_or_default();
 +    if receipts.len() > 50 {
 +        return Err(CodexErr::InvalidRequest(
@@ -1391,14 +371,21 @@ index 0000000..7ac6032
 +            .ok_or_else(|| {
 +                CodexErr::InvalidRequest("Invalid native receipt fragment".to_owned())
 +            })?;
-+        let item: ResponseItem = ContextualUserFragment::into(HookAdditionalContext::new(fact));
-+        sess.record_conversation_items(turn, std::slice::from_ref(&item))
-+            .await;
++        let item: ResponseItem = ContextualUserFragment::into(HookAdditionalContext::new(
++            fact.to_owned(),
++            Default::default(),
++        ));
++        sess.record_conversation_items(
++            turn,
++            &turn.capture_current_model_info(),
++            std::slice::from_ref(&item),
++        )
++        .await;
 +        acknowledgements.push(json!({"receiptId":id,"item":item}));
 +    }
 +    if !acknowledgements.is_empty() {
 +        sess.flush_rollout().await?;
-+        invoke(json!({"mode":"ack","threadId":sess.thread_id,"turnId":turn.sub_id,"receipts":acknowledgements})).await?;
++        invoke(json!({"mode":"ack","threadId":sess.thread_id(),"turnId":turn.sub_id,"receipts":acknowledgements})).await?;
 +    }
 +    let Some(fact) = reply["complete"].as_str() else {
 +        return Ok(None);
@@ -1409,31 +396,40 @@ index 0000000..7ac6032
 +        ));
 +    }
 +    let item = ResponseItem::Message {
-+        id: Some(uuid::Uuid::new_v4().to_string()),
++        id: Some(codex_protocol::ResponseItemId::from_server(
++            uuid::Uuid::new_v4().to_string(),
++        )),
++        encrypted_content: None,
++        status: None,
 +        role: "assistant".to_owned(),
 +        content: vec![ContentItem::OutputText {
 +            text: fact.to_owned(),
++            annotations: None,
++            logprobs: None,
 +        }],
 +        phase: Some(MessagePhase::FinalAnswer),
 +        internal_chat_message_metadata_passthrough: None,
 +    };
 +    if let Some(native) = crate::event_mapping::parse_turn_item(&item) {
 +        sess.emit_turn_item_started(turn, &native).await;
-+        sess.record_conversation_items(turn, std::slice::from_ref(&item))
-+            .await;
++        sess.record_conversation_items(
++            turn,
++            &turn.capture_current_model_info(),
++            std::slice::from_ref(&item),
++        )
++        .await;
 +        sess.emit_turn_item_completed(turn, native).await;
 +    }
 +    sess.flush_rollout().await?;
 +    Ok(Some(fact.to_owned()))
 +}
 diff --git a/codex-rs/core/src/session/inject.rs b/codex-rs/core/src/session/inject.rs
-index 5c5b7d1..df8ac7a 100644
 --- a/codex-rs/core/src/session/inject.rs
 +++ b/codex-rs/core/src/session/inject.rs
-@@ -35,6 +35,51 @@ impl Session {
-         }
-     }
- 
+@@ -61,6 +61,56 @@
+ }
+
+ impl Session {
 +    /// Append User messages while the caller holds an active tool response.
 +    /// No queued copy is created, so compaction and restart see the same history.
 +    #[expect(
@@ -1444,7 +440,7 @@ index 5c5b7d1..df8ac7a 100644
 +        &self,
 +        expected_turn_id: &str,
 +        items: &[ResponseItem],
-+        attributes: &std::collections::BTreeMap<String, String>,
++        attributes: &std::collections::HashMap<String, String>,
 +    ) -> codex_protocol::error::Result<()> {
 +        use codex_protocol::error::CodexErr;
 +        use codex_protocol::models::ContentItem;
@@ -1458,6 +454,7 @@ index 5c5b7d1..df8ac7a 100644
 +        let active = self.active_turn.lock().await;
 +        let task = active
 +            .as_ref()
++            .filter(|turn| turn.finishing.is_none() && turn.admitted)
 +            .and_then(|turn| turn.task.as_ref())
 +            .ok_or_else(|| {
 +                CodexErr::InvalidRequest("no active turn for durable input".to_owned())
@@ -1469,8 +466,12 @@ index 5c5b7d1..df8ac7a 100644
 +                "durable input does not match the active regular turn".to_owned(),
 +            ));
 +        }
-+        self.record_conversation_items(task.turn_context.as_ref(), items)
-+            .await;
++        self.record_conversation_items(
++            task.turn_context.as_ref(),
++            &task.turn_context.capture_current_model_info(),
++            items,
++        )
++        .await;
 +        self.flush_rollout().await?;
 +        task.turn_context
 +            .turn_metadata_state
@@ -1479,16 +480,15 @@ index 5c5b7d1..df8ac7a 100644
 +        Ok(())
 +    }
 +
-     /// Starts a regular turn with the provided items only if automatic idle work
-     /// is allowed for the current session state.
-     ///
+     pub(crate) fn validate_injected_response_item(&self, item: &ResponseItem) -> CodexResult<()> {
+         Self::validate_item_for_injection(item, &self.tool_policy)
+     }
 diff --git a/codex-rs/core/src/session/tests.rs b/codex-rs/core/src/session/tests.rs
-index 5ebce9a..d42dc24 100644
 --- a/codex-rs/core/src/session/tests.rs
 +++ b/codex-rs/core/src/session/tests.rs
-@@ -11127,3 +11127,80 @@ async fn session_start_hooks_require_project_trust_without_config_toml() -> std:
- 
-     Ok(())
+@@ -13755,3 +13755,86 @@
+         )
+     }
  }
 +
 +#[tokio::test]
@@ -1505,6 +505,8 @@ index 5ebce9a..d42dc24 100644
 +    .await;
 +    let item = ResponseItem::Message {
 +        id: None,
++        encrypted_content: None,
++        status: None,
 +        role: "user".to_string(),
 +        content: vec![ContentItem::InputText {
 +            text: "durable source fixture".to_string(),
@@ -1516,7 +518,7 @@ index 5ebce9a..d42dc24 100644
 +        sess.persist_user_items_to_active_turn(
 +            "wrong-turn",
 +            std::slice::from_ref(&item),
-+            &BTreeMap::new()
++            &std::collections::HashMap::new()
 +        )
 +        .await
 +        .is_err()
@@ -1528,12 +530,12 @@ index 5ebce9a..d42dc24 100644
 +            .await
 +            .clone_history()
 +            .raw_items()
-+            .contains(&item)
++            .any(|candidate| candidate == &item)
 +    );
 +    sess.persist_user_items_to_active_turn(
 +        &tc.sub_id,
 +        std::slice::from_ref(&item),
-+        &BTreeMap::new(),
++        &std::collections::HashMap::new(),
 +    )
 +    .await
 +    .unwrap();
@@ -1543,7 +545,7 @@ index 5ebce9a..d42dc24 100644
 +            .await
 +            .clone_history()
 +            .raw_items()
-+            .contains(&item)
++            .any(|candidate| candidate == &item)
 +    );
 +    assert!(!sess.input_queue.has_pending_input(&sess.active_turn).await);
 +    sess.abort_all_tasks(TurnAbortReason::Interrupted).await;
@@ -1554,167 +556,30 @@ index 5ebce9a..d42dc24 100644
 +    let (sess, _tc, _rx) = make_session_and_context_with_rx().await;
 +    let item = ResponseItem::Message {
 +        id: None,
++        encrypted_content: None,
++        status: None,
 +        role: "assistant".to_string(),
 +        content: vec![ContentItem::OutputText {
 +            text: "not a User input".to_string(),
++            annotations: None,
++            logprobs: None,
 +        }],
 +        phase: None,
 +        internal_chat_message_metadata_passthrough: None,
 +    };
 +    assert!(
-+        sess.persist_user_items_to_active_turn("turn", &[item], &BTreeMap::new())
++        sess.persist_user_items_to_active_turn("turn", &[item], &std::collections::HashMap::new())
 +            .await
 +            .is_err()
 +    );
 +}
-diff --git a/codex-rs/core/src/session/turn.rs b/codex-rs/core/src/session/turn.rs
-index 708f42f..515edde 100644
---- a/codex-rs/core/src/session/turn.rs
-+++ b/codex-rs/core/src/session/turn.rs
-@@ -236,6 +236,9 @@ pub(crate) async fn run_turn(
-             break;
-         }
- 
-+        if let Some(fact) = crate::native_admission::prepare(&sess, &turn_context).await? {
-+            return Ok(Some(fact));
-+        }
-         let window_id = sess.current_window_id().await;
-         super::rollout_budget::maybe_record_reminder(
-             sess.as_ref(),
-@@ -296,6 +299,9 @@ pub(crate) async fn run_turn(
-         .await;
-         match sampling_request_result {
-             Ok((sampling_request_output, sampling_request_input)) => {
-+                if let Some(fact) = crate::native_admission::prepare(&sess, &turn_context).await? {
-+                    return Ok(Some(fact));
-+                }
-                 let SamplingRequestResult {
-                     needs_follow_up: model_needs_follow_up,
-                     last_agent_message: sampling_request_last_agent_message,
-@@ -1914,16 +1920,37 @@ async fn try_run_sampling_request(
-         .features
-         .enabled(Feature::ConcurrentReasoningSummaries)
-         && turn_context.provider.info().is_openai();
--    let mut stream = client_session
--        .stream(
--            prompt,
--            &turn_context.model_info,
--            &turn_context.session_telemetry,
--            turn_context.reasoning_effort.clone(),
--            turn_context.reasoning_summary,
--            turn_context.config.service_tier.clone(),
--            responses_metadata,
--            &inference_trace,
-+    crate::native_admission::invoke(
-+        serde_json::json!({"mode":"guard", "threadId":sess.thread_id,"turnId":turn_context.sub_id}),
-+    )
-+    .await?;
-+    // This span owns the actual model request through response.completed.
-+    // Tool futures are drained later and must not extend inference duration.
-+    let mut generation_span = Some(tracing::info_span!("gen_ai.chat",
-+        langfuse.observation.type = "generation",
-+        agentteams.model.purpose = "task",
-+        gen_ai.operation.name = "chat",
-+        gen_ai.request.model = %turn_context.model_info.slug,
-+        gen_ai.usage.input_tokens = field::Empty,
-+        gen_ai.usage.cache_read.input_tokens = field::Empty,
-+        gen_ai.usage.output_tokens = field::Empty,
-+        codex.usage.reasoning_output_tokens = field::Empty,
-+        success = false,
-+        error.type = field::Empty,
-+    ));
-+    let mut stream = crate::native_admission::MODEL_ADMITTED
-+        .scope(
-+            (),
-+            client_session.stream(
-+                prompt,
-+                &turn_context.model_info,
-+                &turn_context.session_telemetry,
-+                turn_context.reasoning_effort.clone(),
-+                turn_context.reasoning_summary,
-+                turn_context.config.service_tier.clone(),
-+                responses_metadata,
-+                &inference_trace,
-+            ),
-         )
-         .instrument(trace_span!("stream_request"))
-         .or_cancel(&cancellation_token)
-@@ -1955,11 +1982,6 @@ async fn try_run_sampling_request(
-             tool_name = field::Empty,
-             from = field::Empty,
-             codex.request.reasoning_effort = %reasoning_effort,
--            gen_ai.usage.input_tokens = field::Empty,
--            gen_ai.usage.cache_read.input_tokens = field::Empty,
--            gen_ai.usage.output_tokens = field::Empty,
--            codex.usage.reasoning_output_tokens = field::Empty,
--            codex.usage.total_tokens = field::Empty,
-         );
- 
-         let event = match stream
-@@ -2219,6 +2241,19 @@ async fn try_run_sampling_request(
-                 end_turn,
-                 ..
-             } => {
-+                if let Some(span) = generation_span.take() {
-+                    span.record("success", true);
-+                    if let Some(usage) = token_usage.as_ref() {
-+                        span.record("gen_ai.usage.input_tokens", usage.input_tokens);
-+                        span.record("gen_ai.usage.cache_read.input_tokens", usage.cached_input());
-+                        span.record("gen_ai.usage.output_tokens", usage.output_tokens);
-+                        span.record(
-+                            "codex.usage.reasoning_output_tokens",
-+                            usage.reasoning_output_tokens,
-+                        );
-+                    }
-+                    drop(span);
-+                }
-                 flush_assistant_text_segments_all(
-                     &sess,
-                     &turn_context,
-@@ -2391,6 +2426,10 @@ async fn try_run_sampling_request(
-             }
-         }
-     };
-+    if let Some(span) = generation_span.take() {
-+        span.record("error.type", "model_stream_failed");
-+        drop(span);
-+    }
-     drop(sampling_timing_guard);
- 
-     flush_assistant_text_segments_all(
-diff --git a/codex-rs/core/src/tasks/regular.rs b/codex-rs/core/src/tasks/regular.rs
-index 4083772..8491ca8 100644
---- a/codex-rs/core/src/tasks/regular.rs
-+++ b/codex-rs/core/src/tasks/regular.rs
-@@ -7,6 +7,7 @@ use crate::session::turn::run_turn;
- use crate::session::turn_context::TurnContext;
- use crate::session_startup_prewarm::SessionStartupPrewarmResolution;
- use crate::state::TaskKind;
-+use codex_otel::OpenTelemetrySpanExt;
- use codex_protocol::protocol::EventMsg;
- use codex_protocol::protocol::TurnStartedEvent;
- use tracing::Instrument;
-@@ -44,6 +45,12 @@ impl SessionTask for RegularTask {
-         let sess = session.clone_session();
-         let turn_extension_data = session.turn_extension_data();
-         let run_turn_span = trace_span!("run_turn");
-+        codex_otel::set_parent_from_context(
-+            &run_turn_span,
-+            tracing::Span::current()
-+                .context()
-+                .with_value(ctx.turn_metadata_state.trace_attributes.clone()),
-+        );
-         // Regular turns emit `TurnStarted` inline so first-turn lifecycle does
-         // not wait on startup prewarm resolution.
-         let prewarmed_client_session = async {
 diff --git a/codex-rs/core/src/tools/handlers/unified_exec/write_stdin.rs b/codex-rs/core/src/tools/handlers/unified_exec/write_stdin.rs
-index 0b1f9d1..7dbc2d3 100644
 --- a/codex-rs/core/src/tools/handlers/unified_exec/write_stdin.rs
 +++ b/codex-rs/core/src/tools/handlers/unified_exec/write_stdin.rs
-@@ -107,7 +107,16 @@ impl CoreToolRuntime for WriteStdinHandler {
+@@ -147,7 +147,16 @@
          matches!(payload, ToolPayload::Function { .. })
      }
- 
+
 -    fn pre_tool_use_payload(&self, _invocation: &ToolInvocation) -> Option<PreToolUsePayload> {
 +    fn pre_tool_use_payload(&self, invocation: &ToolInvocation) -> Option<PreToolUsePayload> {
 +        if std::env::var_os("CODEX_NATIVE_ADMISSION_COMMAND").is_some() {
@@ -1729,115 +594,59 @@ index 0b1f9d1..7dbc2d3 100644
          // `write_stdin` is transport for an existing exec session. Empty writes
          // are background polls, and non-empty writes continue a command that
          // already ran PreToolUse as Bash, so do not emit a second pre hook here.
-diff --git a/codex-rs/core/src/tools/registry.rs b/codex-rs/core/src/tools/registry.rs
-index 2220d42..fe2ffd0 100644
---- a/codex-rs/core/src/tools/registry.rs
-+++ b/codex-rs/core/src/tools/registry.rs
-@@ -542,6 +542,12 @@ impl ToolRegistry {
-         let invocation_for_tool = invocation.clone();
-         let log_payload = invocation.payload.log_payload();
- 
-+        let native_tool_span = tracing::info_span!("tool.execute",
-+            langfuse.observation.type = "tool",
-+            tool.name = %tool_name_flat,
-+            tool.call_id = %call_id_owned,
-+            success = false,
-+        );
-         let result = otel
-             .log_tool_result_with_tags(
-                 tool_name_flat.as_ref(),
-@@ -567,18 +573,42 @@ impl ToolRegistry {
-                 },
-             )
-             .await;
-+        native_tool_span.record("success", matches!(&result, Ok((_, true))));
-+        drop(native_tool_span);
-         let success = match &result {
-             Ok((_, success)) => *success,
-             Err(_) => false,
-         };
-         emit_metric_for_tool_read(&invocation, success);
--        let post_tool_use_payload = if success {
-+        let post_tool_use_payload = if std::env::var_os("CODEX_NATIVE_ADMISSION_COMMAND").is_some() {
-+            // Managed admission records the return of each invocation. A live
-+            // exec session is a returned handle, not an unknown tool outcome.
-+            let guard = response_cell.lock().await;
-+            tool.pre_tool_use_payload(&invocation).and_then(|pre| {
-+                let response = if let Some(output) = guard.as_ref() {
-+                    match output.result.to_response_item(&invocation.call_id, &invocation.payload) {
-+                        ResponseInputItem::FunctionCallOutput {
-+                            output: FunctionCallOutputPayload { body, .. }, ..
-+                        } => serde_json::to_value(body).ok(),
-+                        _ => None,
-+                    }
-+                } else if let Err(FunctionCallError::RespondToModel(message)) = &result {
-+                    Some(serde_json::json!({"error": message}))
-+                } else {
-+                    None
-+                }?;
-+                Some(PostToolUsePayload {
-+                    tool_name: pre.tool_name,
-+                    tool_use_id: invocation.call_id.clone(),
-+                    tool_input: pre.tool_input,
-+                    tool_response: response,
-+                })
-+            })
-+        } else {
-             let guard = response_cell.lock().await;
-             guard
-                 .as_ref()
-                 .and_then(|result| result.post_tool_use_payload.clone())
--        } else {
--            None
-         };
-         let post_tool_use_outcome = if let Some(post_tool_use_payload) = post_tool_use_payload {
-             Some(
 diff --git a/codex-rs/core/src/turn_metadata.rs b/codex-rs/core/src/turn_metadata.rs
-index 0a1f781..6c6d65b 100644
 --- a/codex-rs/core/src/turn_metadata.rs
 +++ b/codex-rs/core/src/turn_metadata.rs
-@@ -84,6 +84,7 @@ pub async fn detached_memory_responses_metadata(
- 
- #[derive(Clone, Debug)]
+@@ -176,6 +176,7 @@
+
+ #[derive(Debug)]
  pub(crate) struct TurnMetadataState {
 +    pub(crate) trace_attributes: codex_otel::TurnSpanAttributes,
+     pub(crate) sampling: sampling_lineage::SamplingLineage,
      cwd: AbsolutePathBuf,
-     repo_root: Option<String>,
      session_id: String,
-@@ -127,6 +128,7 @@ impl TurnMetadataState {
-             .to_string(),
-         );
+@@ -266,6 +267,7 @@
+             .unwrap_or_else(AgentPath::root)
+             .to_string();
          Self {
 +            trace_attributes: codex_otel::TurnSpanAttributes::default(),
              cwd,
-             repo_root,
              session_id,
+             thread_id,
+diff --git a/codex-rs/core/src/tasks/regular.rs b/codex-rs/core/src/tasks/regular.rs
+--- a/codex-rs/core/src/tasks/regular.rs
++++ b/codex-rs/core/src/tasks/regular.rs
+@@ -151,6 +151,13 @@
+                 conversation.id = %sess.thread_id,
+                 turn.id = %ctx.sub_id,
+             );
++            use codex_otel::OpenTelemetrySpanExt;
++            codex_otel::set_parent_from_context(
++                &run_turn_span,
++                tracing::Span::current()
++                    .context()
++                    .with_value(ctx.turn_metadata_state.trace_attributes.clone()),
++            );
+             let last_agent_message = Box::pin(run_turn(
+                 sess,
+                 ctx,
 diff --git a/codex-rs/otel/src/lib.rs b/codex-rs/otel/src/lib.rs
-index 87ccbbf..22e1666 100644
 --- a/codex-rs/otel/src/lib.rs
 +++ b/codex-rs/otel/src/lib.rs
-@@ -26,6 +26,7 @@ pub use crate::metrics::runtime_metrics::RuntimeMetricsSummary;
- pub use crate::metrics::timer::Timer;
- pub use crate::metrics::*;
- pub use crate::provider::OtelProvider;
+@@ -3,6 +3,8 @@
+ mod events;
+ pub(crate) mod metrics;
+ pub(crate) mod provider;
 +pub use crate::provider::TurnSpanAttributes;
- pub use crate::trace_context::context_from_w3c_trace_context;
- pub use crate::trace_context::current_span_trace_id;
- pub use crate::trace_context::current_span_w3c_trace_context;
-@@ -37,6 +38,7 @@ pub use crate::trace_context::traceparent_context_from_env;
- pub use crate::trace_context::validate_tracestate_entries;
- pub use crate::trace_context::validate_tracestate_member;
- pub use codex_utils_string::sanitize_metric_tag_value;
 +pub use tracing_opentelemetry::OpenTelemetrySpanExt;
- 
- #[derive(Debug, Clone, Serialize, Display)]
- #[serde(rename_all = "snake_case")]
+ pub(crate) mod trace_context;
+
+ mod agent_response;
 diff --git a/codex-rs/otel/src/provider.rs b/codex-rs/otel/src/provider.rs
-index 26f732d..305b09e 100644
 --- a/codex-rs/otel/src/provider.rs
 +++ b/codex-rs/otel/src/provider.rs
-@@ -255,12 +255,22 @@ fn tracer_provider_builder(
-     span_attributes: BTreeMap<String, String>,
+@@ -508,12 +508,20 @@
+     span_attributes: HashMap<String, String>,
  ) -> TracerProviderBuilder {
      let builder = SdkTracerProvider::builder().with_resource(resource.clone());
 -    if span_attributes.is_empty() {
@@ -1851,23 +660,21 @@ index 26f732d..305b09e 100644
 +    })
 +}
 +
-+/// Mutable metadata owned by one native turn, inherited through its OTEL context.
-+/// Values are copied when a child span starts; past spans are never relabeled.
-+#[derive(Clone, Debug, Default)]
-+pub struct TurnSpanAttributes(std::sync::Arc<std::sync::RwLock<BTreeMap<String, String>>>);
++#[derive(Debug, Clone, Default)]
++pub struct TurnSpanAttributes(std::sync::Arc<std::sync::RwLock<HashMap<String, String>>>);
 +
 +impl TurnSpanAttributes {
-+    pub fn extend(&self, attributes: &BTreeMap<String, String>) {
++    pub fn extend(&self, attributes: &HashMap<String, String>) {
 +        self.0
 +            .write()
 +            .expect("turn trace attributes poisoned")
 +            .extend(attributes.clone());
      }
  }
- 
-@@ -274,9 +284,19 @@ struct SpanAttributesProcessor {
+
+@@ -527,9 +535,19 @@
  }
- 
+
  impl SpanProcessor for SpanAttributesProcessor {
 -    fn on_start(&self, span: &mut Span, _cx: &Context) {
 -        for (key, value) in self.attributes.iter() {
@@ -1887,12 +694,11 @@ index 26f732d..305b09e 100644
 +            span.set_attribute(KeyValue::new(key, value));
          }
      }
- 
-@@ -462,6 +482,59 @@ mod tests {
+
+@@ -753,6 +771,59 @@
      use pretty_assertions::assert_eq;
-     use std::path::PathBuf;
- 
-+    #[test]
+
+     #[test]
 +    fn turn_attribute_updates_apply_only_to_future_spans_in_that_turn() {
 +        use opentelemetry::trace::Span as _;
 +        use opentelemetry::trace::Tracer as _;
@@ -1901,7 +707,7 @@ index 26f732d..305b09e 100644
 +        let exporter = InMemorySpanExporter::default();
 +        let provider = tracer_provider_builder(
 +            &Resource::builder_empty().build(),
-+            BTreeMap::from([("source.ids".to_owned(), "initial".to_owned())]),
++            HashMap::from([("source.ids".to_owned(), "initial".to_owned())]),
 +        )
 +        .with_simple_exporter(exporter.clone())
 +        .build();
@@ -1909,7 +715,7 @@ index 26f732d..305b09e 100644
 +        let updates = TurnSpanAttributes::default();
 +        let context = Context::new().with_value(updates.clone());
 +        let mut first = tracer.start_with_context("before-refresh", &context);
-+        updates.extend(&BTreeMap::from([(
++        updates.extend(&HashMap::from([(
 +            "source.ids".to_owned(),
 +            "initial,later".to_owned(),
 +        )]));
@@ -1945,6 +751,165 @@ index 26f732d..305b09e 100644
 +        );
 +    }
 +
-     #[test]
++    #[test]
      fn resource_attributes_include_host_name_when_present() {
          let attrs = resource_attributes(
+             &test_otel_settings(),
+diff --git a/codex-rs/core/src/session/turn.rs b/codex-rs/core/src/session/turn.rs
+--- a/codex-rs/core/src/session/turn.rs
++++ b/codex-rs/core/src/session/turn.rs
+@@ -258,6 +258,9 @@
+             Ok(_) => Err(unsupported_uploaded_audio_error()),
+         };
+     }
++    if let Some(fact) = crate::native_admission::prepare(&sess, &turn_context).await? {
++        return Ok(Some(fact));
++    }
+     let auto_compaction_enabled = sess.allows_auto_compaction();
+     let auto_summarization_enabled =
+         auto_compaction_enabled && !turn_context.config.features.enabled(Feature::TokenBudget);
+@@ -590,6 +593,9 @@
+     let mut guardian_budget_compacted = false;
+     let mut unfinished_plan_id = None;
+     loop {
++        if let Some(fact) = crate::native_admission::prepare(&sess, &turn_context).await? {
++            return Ok(Some(fact));
++        }
+         // Note that pending_input would be something like a message the user
+         // submitted through the UI while the model was running. Though the UI
+         // may support this, the model might not.
+@@ -3276,11 +3282,29 @@
+     let mut requested_drain = false;
+     let mut includes_reasoning = step_context.settings.model_info.use_responses_lite;
+     let accept_actor_assessments = turn_context.config.guardian_model_provider.is_none();
++    // This span owns the actual model request through response.completed.
++    // Tool futures are drained later and must not extend inference duration.
++    let mut generation_span = Some(tracing::info_span!("gen_ai.chat",
++        langfuse.observation.type = "generation",
++        agentteams.model.purpose = "task",
++        gen_ai.operation.name = "chat",
++        gen_ai.request.model = %step_context.settings.model_info.slug,
++        gen_ai.usage.input_tokens = field::Empty,
++        gen_ai.usage.cache_read.input_tokens = field::Empty,
++        gen_ai.usage.output_tokens = field::Empty,
++        codex.usage.reasoning_output_tokens = field::Empty,
++        success = false,
++        error.type = field::Empty,
++    ));
+     let prompt = Arc::new(prompt);
+     let mut resampling = crate::guardian::ResponseResampling::new(&sess, &prompt);
+     let interrupt_at_boundary = SamplingInterrupt::enabled(&turn_context);
+     let wait_for_output = audio_recovery.wait_for_output();
+     let mut stream_request = async |prompt: Arc<Prompt>| {
++        crate::native_admission::invoke(
++        serde_json::json!({"mode":"guard", "threadId":sess.thread_id(),"turnId":turn_context.sub_id}),
++    )
++    .await?;
+         let send = client_session
+             .open_model_response(
+                 &prompt,
+@@ -3299,7 +3323,9 @@
+             if interrupt_at_boundary {
+                 SamplingInterrupt::register(&sess, &turn_context, tool_cancellation).await?;
+             }
+-            let mut opened = send.await?;
++            let mut opened = crate::native_admission::MODEL_ADMITTED
++                .scope((), send)
++                .await?;
+             opened.wait_for_output = wait_for_output;
+             Ok(opened)
+         };
+@@ -3896,6 +3922,19 @@
+                 end_turn,
+                 engine_timing,
+             } => {
++                if let Some(span) = generation_span.take() {
++                    span.record("success", true);
++                    if let Some(usage) = token_usage.as_ref() {
++                        span.record("gen_ai.usage.input_tokens", usage.input_tokens);
++                        span.record("gen_ai.usage.cache_read.input_tokens", usage.cached_input());
++                        span.record("gen_ai.usage.output_tokens", usage.output_tokens);
++                        span.record(
++                            "codex.usage.reasoning_output_tokens",
++                            usage.reasoning_output_tokens,
++                        );
++                    }
++                    drop(span);
++                }
+                 let retry_prompt = resampling.finish_response(
+                     end_turn,
+                     token_usage.is_some(),
+@@ -4193,6 +4232,10 @@
+     }
+
+     response_work.finish(&sess.services.budget_policy)?;
++    if let Some(span) = generation_span.take() {
++        span.record("error.type", "model_stream_failed");
++        drop(span);
++    }
+     let mut output = outcome?;
+     if let Some(stop) = &step_context.worker_self_stop {
+         output.worker_self_stop =
+diff --git a/codex-rs/core/src/tools/registry.rs b/codex-rs/core/src/tools/registry.rs
+--- a/codex-rs/core/src/tools/registry.rs
++++ b/codex-rs/core/src/tools/registry.rs
+@@ -1079,6 +1079,12 @@
+
+         let log_payload = tool_log_payload(&invocation.payload, &invocation.source);
+
++        let native_tool_span = tracing::info_span!("tool.execute",
++            langfuse.observation.type = "tool",
++            tool.name = %tool_name,
++            tool.call_id = %call_id_owned,
++            success = false,
++        );
+         let handler_started_at = Instant::now();
+         let mut result = otel
+             .log_tool_result_with_tags(
+@@ -1100,6 +1106,8 @@
+             Ok(result) => result.result.success_for_logging(),
+             Err(_) => false,
+         };
++        native_tool_span.record("success", success);
++        drop(native_tool_span);
+         if let Some(analytics) = control_tool_analytics.as_mut() {
+             analytics.finish(if success {
+                 ControlToolCallStatus::Completed
+@@ -1129,7 +1137,36 @@
+             drop(invocation_guard);
+             notify_tool_finish_if_unclaimed(&invocation, call_state.as_deref(), outcome).await;
+         };
+-        let payload = if success && let Ok(output) = &mut result {
++        let payload = if std::env::var_os("CODEX_NATIVE_ADMISSION_COMMAND").is_some() {
++            // Managed admission records the return of each invocation. A live
++            // exec session is a returned handle, not an unknown tool outcome.
++            tool.pre_tool_use_payload(&invocation).and_then(|pre| {
++                let response = if let Some(output) = result.as_ref().ok() {
++                    match output
++                        .result
++                        .to_response_item(&invocation.call_id, &invocation.payload)
++                    {
++                        ResponseInputItem::FunctionCallOutput {
++                            output: FunctionCallOutputPayload { body, .. },
++                            ..
++                        } => serde_json::to_value(body).ok(),
++                        _ => None,
++                    }
++                } else if let Err(FunctionCallError::RespondToModel(message)) = &result {
++                    Some(serde_json::json!({"error": message}))
++                } else {
++                    None
++                }?;
++                Some(PostToolUsePayload {
++                    tool_cwd: None,
++                    parent_tool_use_id: None,
++                    tool_name: pre.tool_name,
++                    tool_use_id: invocation.call_id.to_string(),
++                    tool_input: pre.tool_input,
++                    tool_response: response,
++                })
++            })
++        } else if success && let Ok(output) = &mut result {
+             output.post_tool_use_payload.take()
+         } else {
+             None

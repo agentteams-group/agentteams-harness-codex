@@ -11,6 +11,7 @@ from task_recovery import enabled as managed_worker
 from worker_runtime_config import project, sync_skill_files
 from agentteams_skill_warnings import check_skill, report_warnings
 from .agent_tools import shared_remote
+from .subscription import member_runtime
 from .native_telemetry import configuration as native_telemetry_configuration
 from runtime_control import approval_mode, mcp_approval
 
@@ -26,19 +27,24 @@ def read_runtime(path: Path) -> dict:
     config = yaml.safe_load(path.read_text())
     if (
         not isinstance(config, dict)
-        or config.get("member", {}).get("runtime") != "codex"
+        or config.get("member", {}).get("runtime") != member_runtime()
     ):
         raise ValueError("runtime.yaml must describe a codex member")
+    subscription = member_runtime() == "codex-chatgpt"
+    if subscription and config.get("desired", {}).get("model") is not None:
+        raise ValueError("ChatGPT subscriptions cannot use gateway bindings")
     if managed_worker():
         if config["member"].get("role") == "manager":
             raise ValueError("Worker received a Manager runtime configuration")
         legacy = None
         compatibility = path.parent.parent / "openclaw.json"
-        if config.get("desired", {}).get("model") is None and compatibility.is_file():
+        if not subscription and config.get("desired", {}).get("model") is None and compatibility.is_file():
             legacy = json.loads(compatibility.read_text())
-        projected = project(config, "codex", os.environ["AGENTTEAMS_WORKER_NAME"], legacy)
+        projected = project(config, member_runtime(), os.environ["AGENTTEAMS_WORKER_NAME"], legacy)
         matrix = projected["channels"]["matrix"]
         config["matrix"] = {**config.get("matrix", {}), "accessToken": matrix["accessToken"]}
+        if subscription:
+            return config
         model_ref = projected["agents"]["defaults"]["model"]["primary"]
         provider_id, model = model_ref.split("/", 1)
         provider = projected["models"]["providers"][provider_id]
@@ -102,6 +108,8 @@ def sync_assigned_skills(config: dict, home: Path, plugin: Path, builtin_ids=Non
 
 
 def responses_gateway(config):
+    if member_runtime() == "codex-chatgpt":
+        return None
     model = config.get("desired", {}).get("model", {})
     managed = managed_worker()
     if not managed and os.getenv("CODEX_AUTH_MODE", "gateway") == "chatgpt":
@@ -125,7 +133,7 @@ def bailian_summary_stream(config, model):
     return gateway is not None and f"{gateway}#{model}" in routes
 
 
-def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_attributes=None, task_scope=None, agent_tools=False) -> tuple[str, str]:
+def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_attributes=None, task_scope=None, agent_tools=False) -> tuple[str | None, str]:
     member = config["member"]
     role = _role(config)
     home.mkdir(parents=True, exist_ok=True)
@@ -266,6 +274,14 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
         'sandbox_mode = "workspace-write"',
         'features.default_mode_request_user_input = true',
     ]
+    if member_runtime() == "codex-chatgpt":
+        model = desired.get("nativeModel") or None
+        lines = lines[1:]  # Leave model selection to Codex when unset.
+        if model:
+            lines.append(f"model = {json.dumps(model)}")
+        if effort := desired.get("nativeEffort"):
+            lines.append(f"model_reasoning_effort = {json.dumps(effort)}")
+        lines.extend(['model_provider = "openai"', 'cli_auth_credentials_store = "ephemeral"'])
     # Explicit local-account mode is useful on trusted developer machines.
     # Production uses the Controller-issued gateway credential by default.
     if gateway := responses_gateway(config):
@@ -357,7 +373,8 @@ def mcp_config_lines(config: dict, *, agent_tools=False) -> list[str]:
                 lines += [f"command = {json.dumps(sys.executable)}", 'env_vars = ["PYTHONPATH"]']
                 continue
             lines.append(f"url = {json.dumps(server['url'])}")
-            lines.append('bearer_token_env_var = "CODEX_GATEWAY_KEY"')
+            key_env = "AGENTTEAMS_MCP_CONSUMER" if member_runtime() == "codex-chatgpt" else "CODEX_GATEWAY_KEY"
+            lines.append(f'bearer_token_env_var = "{key_env}"')
         elif server.get("command"):
             lines += [
                 f"command = {json.dumps(server['command'])}",

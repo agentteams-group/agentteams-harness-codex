@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, ExitStack, nullcontext
 from importlib.util import find_spec
 import os
+from .subscription import member_runtime
 import re
 from pathlib import Path
 import queue
@@ -323,7 +324,7 @@ def restore_codex(archive, home):
 
 
 def task_thread(home, recovery, task, work):
-    sessions = WorkerSessions("codex", recovery=recovery)
+    sessions = WorkerSessions(member_runtime(), recovery=recovery)
     view = sessions.load(work)
     execution = task["execution"]
     if (view["generation"] != execution["generation"] or view["instance_id"] != execution["instance_id"]
@@ -386,7 +387,7 @@ class Bridge:
     def deliver_task(self, recovery, task_id, team, room, execution, text):
         def bind(cp):
             actual = recovery.checkpoint(task_id, team, cp)["execution"]
-            confirm_bound(actual, execution, "codex", cp)
+            confirm_bound(actual, execution, member_runtime(), cp)
         identity = run_id({'recovery': {'team_id': team, 'task_id': task_id, 'generation': execution['generation']}})
         content = {"org.agentteams.progress_only": True, "org.agentteams.run_id": identity}
         task = recovery.current(task_id, team)
@@ -564,7 +565,7 @@ class Bridge:
             return
         from worker_matrix_state import WorkerMatrix
         recovery = Recovery(device_delivery=True)
-        WorkerMatrix("codex", recovery=recovery).start()
+        WorkerMatrix(member_runtime(), recovery=recovery).start()
         due = self.leader_check_due(only_task, time.monotonic())
         snapshot = recovery.discover(include_leader_checks=True) if due else recovery.discover()
         if due:
@@ -1210,7 +1211,9 @@ class Bridge:
             if self.agent_tools:
                 channel = barrier or stack.enter_context(InputBarrier())
                 args = stack.enter_context(self.agent_tools.bind(
-                    scope, channel, tool_config or self.config, env["CODEX_GATEWAY_KEY"], tool_context))
+                    scope, channel, tool_config or self.config,
+                    env.get("AGENTTEAMS_MCP_CONSUMER", "") if member_runtime() == "codex-chatgpt"
+                    else env["CODEX_GATEWAY_KEY"], tool_context))
                 options["config_args"] = [*options.get("config_args", ()), *args]
             elif tool_context:
                 env = {**env, CONTEXT_ENV: json.dumps(tool_context)}
@@ -1221,6 +1224,8 @@ class Bridge:
                 if gateway := responses_gateway(tool_config):
                     options["config_args"] = [*options.get("config_args", ()), "-c",
                                               f"model_providers.agentteams.base_url={json.dumps(gateway)}"]
+            if member_runtime() == "codex-chatgpt":
+                options["native_effort"] = (tool_config or self.config).get("desired", {}).get("nativeEffort")
             # App Servers sharing a new CODEX_HOME cannot migrate SQLite concurrently.
             # Release as soon as initialize returns, before opening a model thread.
             with self.config_lock:
@@ -1298,7 +1303,8 @@ class Bridge:
         environment = {
             **os.environ,
             "CODEX_APPROVAL_POLICY": native_approval_policy(config),
-            "CODEX_GATEWAY_KEY": (config["desired"]["model"]["gatewayKey"] if managed_worker()
+            "CODEX_GATEWAY_KEY": ("" if member_runtime() == "codex-chatgpt" else
+                                  config["desired"]["model"]["gatewayKey"] if managed_worker()
                                   else os.getenv("CODEX_GATEWAY_KEY") or credential),
         }
         environment.pop(CONTEXT_ENV, None)
@@ -1507,7 +1513,7 @@ class Bridge:
                     and not automatic_agent_reply
                     and not event.get("coordination_session") and find_spec("group_matrix")):
                 from group_matrix import GroupRun
-                group = GroupRun.start("codex", event["room_id"], event["sender"], run_id(event),
+                group = GroupRun.start(member_runtime(), event["room_id"], event["sender"], run_id(event),
                                        steer_media=True, request=lambda *args: self.matrix.request(*args, timeout=5))
             try:
                 turn = client.start(
@@ -1647,7 +1653,7 @@ class Bridge:
                     if advertise_task and not group and time.monotonic() >= next_task_advertisement:
                         from group_matrix import GroupRun
                         next_task_advertisement = time.monotonic() + 2
-                        group = GroupRun.start("codex", event["room_id"], event["sender"], run_id(event),
+                        group = GroupRun.start(member_runtime(), event["room_id"], event["sender"], run_id(event),
                                                task=task_identity, steer_media=True,
                                                request=lambda *args: self.matrix.request(*args, timeout=5))
                     if group:
@@ -1772,7 +1778,7 @@ class Bridge:
                                     approval_result = result.get("decision", result.get("action"))
                                     self.reply(event, f"Codex approval {request_id}: {approval_result}.",
                                         f"approval:{request_id}:resolved", {
-                                            "version": 1, "runtime": "codex", "request_id": request_id,
+                                            "version": 1, "runtime": member_runtime(), "request_id": request_id,
                                             "context_id": f"{thread_id}:{turn['id']}",
                                             "status": "approved" if approval_result == "accept" else "rejected",
                                         })
@@ -1885,7 +1891,7 @@ class Bridge:
                                 f"Codex needs human input ({request_id}): {summary}\nUse /approve {request_id}, /reject {request_id}, or /answer {request_id} text.",
                                 f"request:{request_id}",
                                 {
-                                    "version": 1, "runtime": "codex", "request_id": request_id,
+                                    "version": 1, "runtime": member_runtime(), "request_id": request_id,
                                     "reply_format": "com.agentteams.answer",
                                     "context_id": f"{thread_id}:{turn['id']}",
                                     "status": "pending",
@@ -2033,7 +2039,7 @@ class Bridge:
                         self.question_receipt(event, request, "expired" if deadline is not None and time.monotonic() >= deadline else "cancelled")
                     if request["method"] in {"item/commandExecution/requestApproval", "item/fileChange/requestApproval"}:
                         self.reply(event, f"Codex approval {request_id} expired.", f"approval:{request_id}:expired", {
-                            "version": 1, "runtime": "codex", "request_id": request_id, "status": "expired",
+                            "version": 1, "runtime": member_runtime(), "request_id": request_id, "status": "expired",
                             "context_id": f"{thread_id}:{turn['id']}",
                         })
                 pending_requests.clear()
@@ -2093,7 +2099,7 @@ class Bridge:
         with self.config_lock:
             model, instructions = prepare(config, self.home, self.workspace, self.plugin, agent_tools=bool(self.agent_tools))
         environment = {**os.environ, "CODEX_APPROVAL_POLICY": native_approval_policy(config),
-                       "CODEX_GATEWAY_KEY": config["desired"]["model"]["gatewayKey"]}
+                       "CODEX_GATEWAY_KEY": "" if member_runtime() == "codex-chatgpt" else config["desired"]["model"]["gatewayKey"]}
         context = {"role": _role(config), "sourceEvent": event["event_id"], "sourceRoom": room, "sources": []}
         with self.native_client(self.workspace, environment, tool_context=context, tool_config=config) as client:
             actual = client.open_thread(thread, self.workspace, model, instructions)
@@ -2102,7 +2108,7 @@ class Bridge:
             self.managed.commit_for_turn(client, thread, {"room_id": room, "recovery": work})
         digest = rollout_digest(self.home, thread)
         if digest:
-            WorkerSessions("codex", recovery=recovery).remember(work, view, execution, thread, digest, int(time.time()) + 86400)
+            WorkerSessions(member_runtime(), recovery=recovery).remember(work, view, execution, thread, digest, int(time.time()) + 86400)
         return True
 
     def process(self, event_id, record):
@@ -2258,7 +2264,7 @@ class Bridge:
             self.journal.save()
             return
         execution = task["execution"]
-        if (execution["runtime"] != "codex" or execution["process_id"] != recovery.process
+        if (execution["runtime"] != member_runtime() or execution["process_id"] != recovery.process
                 or any(identity.get(k) != execution[k] for k in ("instance_id", "generation", "process_id"))):
             record["status"] = "superseded"
             self.journal.save()
@@ -2351,7 +2357,7 @@ class Bridge:
             digest = rollout_digest(self.home, native_ref)
             if digest:
                 try:
-                    sessions = WorkerSessions("codex", recovery=recovery)
+                    sessions = WorkerSessions(member_runtime(), recovery=recovery)
                     view = sessions.load(work)
                     if (view["config_generation"] == selection["config_generation"]
                             and view["checkpoint_digest"] == recovery.digest(saved["execution"]["checkpoint"])):
@@ -2480,7 +2486,7 @@ def main():
     if not bridge.managed:
         from agentteams_receipts import serve
         receipts = bridge.manager_receipts or Receipts(bridge.home.parent)
-        threading.Thread(target=serve, args=(receipts, "codex"),
+        threading.Thread(target=serve, args=(receipts, member_runtime()),
                          kwargs={"wake": bridge.manager_receipt_wake}, daemon=True).start()
 
     server = ThreadingHTTPServer(

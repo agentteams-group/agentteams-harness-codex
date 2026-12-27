@@ -13,7 +13,7 @@ Structured answers preserve each question ID and selected or custom answer;
 only the requesting human or team admin can answer the active request. An old
 card cannot answer a later turn that reuses an App Server request ID.
 
-Status: experimental PoC. The integration requires the AT `codex` runtime registration change. Codex CLI is pinned to `0.143.0`; AT transport and TeamHarness build inputs are pinned to `41ef2358abc2af7519356d1cd5b9f72392f70af6`.
+Status: experimental PoC. The integration requires the AT `codex` runtime registration change. Codex CLI is pinned to `0.180.0`; The Makefile pins the default AT transport and TeamHarness build context.
 
 ## Build independently
 
@@ -77,6 +77,23 @@ A managed Worker uses its Worker-scoped model, gateway URL and credential bindin
 In gateway mode, the generated Codex configuration disables native web search (`web_search = "disabled"`) so Responses gateways that do not implement that tool can accept turns. ChatGPT-account mode keeps Codex's default web-search behavior.
 
 For [Bailian Responses](https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-responses), set `AGENTTEAMS_BAILIAN_SUMMARY_ROUTES` at deployment to space-separated `base_url#model` entries such as `https://gateway.example/v1#qwen3.8-max`. Only include fixed routes where `response.reasoning_text.delta` carries the provider's displayable summary. Remove the entry before reassigning a route to a different provider. Other routes use these events for timing only. Native summary events remain supported.
+
+### Managed ChatGPT subscription
+
+Build with `AT_CONTEXT` pointing to the matching subscription-aware Core checkout so the packaged `agt` and Manager prompts include subscription support. Use the same image with runtime `codex-chatgpt`.
+The Controller pins the image and mounts a private per-resource volume. Only
+the root login process runs the official Codex device flow. Its control endpoint
+verifies Linux peer credentials. The unprivileged bridge can request an ephemeral
+turn grant via its own PID. Tool processes cannot use the login socket. No API
+key, browser callback server or generic inference proxy is required.
+
+Select the member in Dashboard, authorize at OpenAI, then check status. The CLI
+catalog is account-scoped. Before login, suggested models such as `gpt-6.3-astra`
+come from the bundled catalog. A signed-in member can have a different selection.
+Omitted model and effort use Codex defaults on creation. On edit omit a field to
+keep it or send an empty string to restore the account default. Sign out
+before switching accounts and finish active turns first. Use `codex` for gateway
+mode. A local image rebuild is required for this development feature.
 
 For a trusted developer-only ChatGPT-account test, set `CODEX_AUTH_MODE=chatgpt` and mount a credentials file at `CODEX_AUTH_FILE`. The entrypoint copies it to the private Codex state directory; snapshots exclude it. Model catalog entries do not establish account entitlement: a completed inference turn does.
 

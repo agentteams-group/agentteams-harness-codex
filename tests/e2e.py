@@ -20,7 +20,8 @@ from matrix_channel import MatrixClient
 controller = os.environ["AT_TEST_CONTROLLER"]
 assert controller.startswith("codex-poc-"), "use an isolated codex-poc deployment"
 image = os.environ["AT_CODEX_IMAGE"]
-worker_prefix = "codex-poc-worker-"
+assert controller.endswith("-controller")
+worker_prefix = controller.removesuffix("controller") + "worker-"
 results = []
 artifact_dir = Path(os.getenv("AT_TEST_ARTIFACTS", "artifacts"))
 artifact_dir.mkdir(parents=True, exist_ok=True)
@@ -98,6 +99,8 @@ def reply(room, event_id, marker, sender):
         content = event.get("content", {})
         if (
             event.get("sender") == sender
+            and not content.get("org.agentteams.progress_only")
+            and not content.get("org.agentteams.answer_preview")
             and content.get("m.relates_to", {}).get("m.in_reply_to", {}).get("event_id")
             == event_id
         ):
@@ -330,37 +333,61 @@ def recreate():
 check("container-recreation-native-session-recovery", recreate)
 
 
-def cancel():
+def active_control(action):
+    # Use the same run-scoped control as Dashboard. A shell marker proves that
+    # the command is actually running before we send the control.
+    name = worker_prefix + "codex-a"
+    probe = f"/tmp/codex-e2e-{time.time_ns()}"
+    seconds = 20
     event_id = matrix.send_text(
         room,
-        "Run sleep 45 in your shell tool, then reply SLEEP_FINISHED. Do not skip the shell call.",
+        f"Run this exact shell command once in the foreground: "
+        f"touch {probe}.started && sleep {seconds} && touch {probe}.done\n"
+        "Wait for it to finish, then reply exactly ORIGINAL_FINISH.",
     )
-    wait_for(lambda: reply(room, event_id, "commandExecution", sender), 120)
-    control = matrix.send_text(room, "/cancel")
-    wait_for(lambda: reply(room, control, "control accepted", sender), 30)
-    result = wait_for(lambda: reply(room, event_id, "cancelled", sender), 30)
-    return result["event_id"]
+
+    def exists(suffix):
+        return docker("exec", name, "sh", "-c", f"test -e {probe}.{suffix} && echo yes || :").strip() == "yes"
+
+    def statuses():
+        records = [
+            item["content"].get("com.agentteams.execution", {})
+            for item in reversed(messages(room)) if item.get("sender") == sender
+        ]
+        return [r["status"] for r in records if r.get("run_id") == event_id]
+
+    wait_for(lambda: statuses() == ["running"] and exists("started"), 120)
+    assert not exists("done")
+    marker = f"STEERED_FINISH_{time.time_ns()}"
+    control = matrix.send_content(room, {
+        "msgtype": "m.text",
+        "body": "Stop" if action == "stop" else f"Change the final answer to exactly {marker}.",
+        "com.agentteams.control": {"action": action, "agent_id": sender, "run_id": event_id},
+    }, f"control-{event_id}")
+    if action == "stop":
+        expected = ["running", "stopping", "stopped"]
+        wait_for(lambda: statuses() == expected, 30)
+        time.sleep(seconds + 1)
+        assert not exists("done"), "interrupted shell continued to completion"
+    else:
+        expected = ["running", "completed"]
+        wait_for(lambda: statuses() == expected, 120)
+        final = wait_for(lambda: reply(room, control, marker, sender), 30)
+        assert final["content"]["body"].strip() == marker
+        assert any(
+            item.get("sender") == sender
+            and (status := item["content"].get("com.agentteams.execution", {})).get("run_id") == event_id
+            and status.get("message_id") == final["event_id"]
+            for item in messages(room)
+        )
+        assert exists("done"), "steer interrupted the tool"
+    assert statuses() == expected
+    assert not reply(room, event_id, "ORIGINAL_FINISH", sender)
+    return {"run": event_id, "control": control, "statuses": expected}
 
 
-check("human-cancels-active-turn", cancel)
-
-
-def steer():
-    event_id = matrix.send_text(
-        room,
-        "Run sleep 12 in your shell tool, then reply ORIGINAL_FINISH. Do not skip the shell call.",
-    )
-    wait_for(lambda: reply(room, event_id, "commandExecution", sender), 120)
-    control = matrix.send_text(
-        room, "/steer Change the final answer to STEERED_FINISH."
-    )
-    wait_for(lambda: reply(room, control, "control accepted", sender), 30)
-    return wait_for(lambda: reply(room, event_id, "STEERED_FINISH", sender), 120)[
-        "event_id"
-    ]
-
-
-check("human-steers-active-turn", steer)
+check("human-cancels-active-turn", lambda: active_control("stop"))
+check("human-steers-active-turn", lambda: active_control("steer"))
 
 
 def team():
@@ -380,8 +407,9 @@ def team():
             "codex-a",
             "--workers",
             "codex-b",
-            "--admin-matrix-id",
-            admin_id,
+            "--admin",
+            next(h["name"] for h in json.loads(agt("get", "humans", "-o", "json"))["humans"]
+                 if h["matrixUserID"] == admin_id),
         )
 
     def team_ready():
@@ -425,24 +453,25 @@ def collaborate():
         f"This is a lightweight collaboration check. Use your TeamHarness message tool to ask {target} in this room to calculate 17 * 19 and reply {worker_marker}. Mention that member explicitly. When the member's answer arrives, reply exactly {marker}. Do not create a project or task for this check.",
         mentioned_user_ids=[sender],
     )
-    result = wait_for(
-        lambda: next(
-            (
-                item["event_id"]
-                for item in messages(data["teamRoomID"])
-                if item.get("sender") == sender
-                and marker in item.get("content", {}).get("body", "")
-            ),
-            None,
-        ),
-        240,
-    )
-    assert any(
-        item.get("sender") == target
-        and worker_marker in item.get("content", {}).get("body", "")
-        for item in messages(data["teamRoomID"])
-    )
-    return result
+
+    def ordered_results():
+        # The leader can quote the expected marker while describing the plan.
+        # Only count a final response sent after the worker supplied the result.
+        worker_event = None
+        for item in reversed(messages(data["teamRoomID"])):
+            content = item.get("content", {})
+            if (content.get("org.agentteams.progress_only")
+                    or content.get("org.agentteams.answer_preview")
+                    or "m.new_content" in content):
+                continue
+            body = content.get("body", "")
+            if item.get("sender") == target and worker_marker in body:
+                worker_event = item["event_id"]
+            elif worker_event and item.get("sender") == sender and marker in body:
+                return {"worker": worker_event, "leader": item["event_id"]}
+        return False
+
+    return wait_for(ordered_results, 240)
 
 
 check("leader-delegates-worker-replies-leader-aggregates", collaborate)

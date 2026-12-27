@@ -3,6 +3,7 @@ import hashlib
 from .topics import discover_topics
 import json
 import os
+from .subscription import member_runtime
 from pathlib import Path
 import shutil
 import tempfile
@@ -43,7 +44,7 @@ class ManagedMatrix:
     def __init__(self, bridge, decode):
         self.bridge = bridge
         self.decode = decode
-        self.matrix = WorkerMatrix("codex", device_delivery=True)
+        self.matrix = WorkerMatrix(member_runtime(), device_delivery=True)
         self.receipts = Receipts(bridge.home.parent)
         self.joined = set()
         self.available = set()
@@ -293,7 +294,7 @@ class ManagedMatrix:
     def remember_message(self, event, thread_id):
         identity = event["message_execution"]
         work = {"kind": "message", "event_key": identity["event_key"]}
-        sessions = WorkerSessions("codex", recovery=self.matrix.recovery)
+        sessions = WorkerSessions(member_runtime(), recovery=self.matrix.recovery)
         view = sessions.load(work)
         if (view["checkpoint_digest"] == event["checkpoint_digest"]
                 and view["config_generation"] == event["config_generation"]):
@@ -412,7 +413,7 @@ class ManagedMatrix:
                     "id": "legacy-codex:" + key, "evidence": "Previous Codex admission: " + record["legacy_status"]}})
                 return
             work = {"kind": "message", "event_key": key}
-            sessions = WorkerSessions("codex", recovery=matrix.recovery)
+            sessions = WorkerSessions(member_runtime(), recovery=matrix.recovery)
             view = sessions.load(work)
             if view["generation"] != identity["generation"] or view["checkpoint_digest"] != claim["checkpoint_digest"]:
                 raise RecoveryConflict("Matrix work changed before native session selection")
@@ -516,7 +517,7 @@ class ManagedMatrix:
         cp = claim["execution"]["checkpoint"]
         def bind(next_cp):
             saved = matrix.message_checkpoint(identity, next_cp)
-            confirm_bound(saved["execution"], identity, "codex", next_cp)
+            confirm_bound(saved["execution"], identity, member_runtime(), next_cp)
         room = event["room_id"]
         text = claim["saved_result"]
         content = {"m.relates_to": {"m.in_reply_to": {"event_id": event["event_id"]}},
