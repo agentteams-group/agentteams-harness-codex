@@ -1,8 +1,10 @@
 """Container-private Codex account control. Only the bridge PID can request a turn grant."""
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import signal
 import socket
 import socketserver
@@ -20,9 +22,21 @@ MEMBER = 10302
 
 
 class Account:
-    def __init__(self, cli):
+    def __init__(self, cli, generation_path=None):
+        self.generation_path = generation_path
+        self.rotate()
+        self.paused = ROOT / "signed-out"
         self.cli = cli
         self.pending = None
+
+    def rotate(self):
+        # Non-secret revocation marker. Only the root supervisor can replace it.
+        self.generation = secrets.token_hex(16)
+        if self.generation_path:
+            temp = self.generation_path.with_suffix(".tmp")
+            temp.write_text(self.generation)
+            temp.chmod(0o644)
+            temp.replace(self.generation_path)
 
     def poll(self):
         if not self.pending:
@@ -35,39 +49,73 @@ class Account:
             if (message.get("method") == "account/login/completed"
                     and message["params"].get("loginId") == self.pending[1]):
                 self.pending = None
+                if message["params"].get("success") is True:
+                    self.paused.unlink(missing_ok=True)
                 return
         if time.monotonic() > self.pending[2]:
             self.cancel()
 
     def cancel(self):
-        self.cli.request("account/login/cancel", {"loginId": self.pending[1]})
+        self.paused.touch(mode=0o600)
+        result = self.cli.request("account/login/cancel", {"loginId": self.pending[1]})
+        if result.get("status") not in ("canceled", "notFound"):
+            raise ValueError()
+        if result.get("status") == "notFound" and self.authenticated():
+            # A completion raced cancellation. Do not adopt the late session.
+            self.cli.request("account/logout", {})
         self.pending = None
 
-    def authenticated(self):
-        account = self.cli.request("account/read", {"refreshToken": True}).get("account") or {}
+    def authenticated(self, *, force=False):
+        account = self.cli.request("account/read", {"refreshToken": force}).get("account") or {}
         return account.get("type") == "chatgpt"
 
     def action(self, action, ticket):
-        self.poll()
         if action == "cancel":
             if self.pending and self.pending[0] == ticket:
                 self.cancel()
+            elif not self.pending and not self.paused.exists() and self.authenticated():
+                raise ValueError("already signed in")
             return {}
         if action == "logout":
+            # Stop existing tasks before touching the network. Failed logout must
+            # not re-enable old turns, even after a supervisor restart.
+            self.paused.touch(mode=0o600)
+            self.rotate()
             if self.pending:
                 self.cancel()
             self.cli.request("account/logout", {})
             if self.authenticated():
                 raise ValueError()
             return {"authenticated": False}
+        self.poll()
         if self.pending:
-            if action == "status" and self.pending[0] == ticket:
+            if action == "status":
                 return {"reason": "pending"}
             raise ValueError()
-        signed_in = self.authenticated()
+        if action == "refresh":
+            generation, _, previous = ticket.partition(":")
+            if generation != self.generation or not re.fullmatch("[a-f0-9]{64}", previous):
+                raise ValueError()
+        if self.paused.exists():
+            if action == "status":
+                return {"authenticated": False}
+            if action != "start":
+                raise ValueError()
+            if self.authenticated():
+                self.cli.request("account/logout", {})
+        # A turn grant uses the CLI cache. Only a rejected access token
+        # requests a forced rotation from the owning CLI.
+        force = False
+        if action == "refresh":
+            # Another active turn may have already rotated the credential.
+            current = json.loads((ROOT / "auth.json").read_text())["tokens"]["access_token"]
+            force = hashlib.sha256(current.encode()).hexdigest() == previous
+        signed_in = self.authenticated(force=force)
         if action == "status":
             return {"authenticated": signed_in}
         if action == "start" and not signed_in:
+            self.paused.touch(mode=0o600)
+            self.rotate()
             challenge = self.cli.request("account/login/start", {"type": "chatgptDeviceCode"})
             self.pending = (ticket, challenge["loginId"], time.monotonic() + 600)
             if (challenge.get("type") != "chatgptDeviceCode" or challenge.get("verificationUrl") != PAGE
@@ -91,10 +139,12 @@ class Account:
                 if not cursor:
                     return {"models": models}
             raise ValueError()
-        if action == "grant" and signed_in:
+        if action in ("grant", "refresh") and signed_in:
             # Only the CLI manages and refreshes its own private file. Never
             # forward the refresh token, ID token, profile or login challenge.
             tokens = json.loads((ROOT / "auth.json").read_text())["tokens"]
+            if action == "refresh" and hashlib.sha256(tokens["access_token"].encode()).hexdigest() == previous:
+                raise ValueError("renewal failed")
             if tokens.get("account_id") and tokens.get("access_token"):
                 return {"type": "chatgptAuthTokens", "chatgptAccountId": tokens["account_id"],
                         "accessToken": tokens["access_token"]}
@@ -108,12 +158,14 @@ class Handler(socketserver.StreamRequestHandler):
         try:
             pid, uid, _ = struct.unpack("3i", self.connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
             action, ticket = json.loads(self.rfile.readline(256))
-            if action == "grant":
+            if action in ("grant", "refresh"):
                 if uid != MEMBER or pid != self.server.member.pid or self.server.member.poll() is not None:
                     return
             elif uid != 0 or not re.fullmatch("[a-f0-9]{32}", ticket):
                 return
             result = self.server.account.action(action, ticket)
+            if action in ("grant", "refresh"):
+                result["generation"] = self.server.account.generation
             self.wfile.write(json.dumps(result).encode() + b"\n")
         except Exception:
             # Never echo RPC errors or credentials.
@@ -139,7 +191,7 @@ def run():
             socketserver.UnixStreamServer(SOCKET, Handler) as server:
         os.chmod(SOCKET, 0o660)
         os.chown(SOCKET, 0, MEMBER)
-        server.account = Account(cli)
+        server.account = Account(cli, Path("/run/at-chatgpt.generation"))
         server.timeout = 1
         member = server.member = subprocess.Popen(["/bin/bash", "/opt/agentteams/entrypoint.sh"],
             user=MEMBER, group=MEMBER, extra_groups=[], cwd=home,
@@ -148,7 +200,11 @@ def run():
         signal.signal(signal.SIGTERM, lambda *_: member.terminate())
         while member.poll() is None:
             server.handle_request()
-            server.account.poll()
+            try:
+                server.account.poll()
+            except (TimeoutError, OSError, ValueError, RuntimeError):
+                # Keep serving logout and status if the CLI is temporarily unavailable.
+                time.sleep(0.25)
         return member.returncode
 
 

@@ -73,6 +73,24 @@ jobs:
           docker run --rm --network none --entrypoint /opt/venv/bin/python3 \
             -v "${{ github.workspace }}/harness/tests:/tests:ro" \
             codex-harness-test /tests/native_mcp_local_files_smoke.py
+      - name: Verify managed workspace sandbox and agt in an offline container
+        run: |
+          # Match the host installer and Docker backend on AppArmor hosts.
+          opts=(--network none --security-opt seccomp=unconfined)
+          if docker info --format '{{json .SecurityOptions}}' | grep -q apparmor; then
+            profile=at/agentteams-controller/config/apparmor/agentteams-bwrap
+            sudo apparmor_parser -a "$profile"
+            trap 'sudo apparmor_parser -R "$profile"' EXIT
+            opts+=(--security-opt apparmor=agentteams-bwrap)
+          fi
+          docker run --rm "${opts[@]}" --entrypoint sh codex-harness-test -ec '
+            bwrap --version
+            codex-app-server --version
+            cd /var/tmp
+            codex sandbox -c "sandbox_mode=\"workspace-write\"" -- agt --help >/dev/null'
+          docker run --rm "${opts[@]}" \
+            --entrypoint /opt/venv/bin/python3 -v "${{ github.workspace }}/harness/tests:/tests:ro" \
+            codex-harness-test /tests/native_tool_smoke.py allow workspace-write
       - name: Verify native stop and supplement against App Server
         run: make -C harness direct-control-smoke IMAGE=codex-harness-test VERSION=latest
       - name: Verify native Trace correlation and content capture

@@ -13,11 +13,12 @@ account = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(account)
 
 
-def test_device_ticket_and_cancel():
+def test_device_ticket_and_cancel(tmp_path, monkeypatch):
+    monkeypatch.setattr(account, "ROOT", tmp_path)
     cli = Mock()
     cli.next_event.side_effect = TimeoutError
     cli.request.side_effect = [{"account": None}, {"type": "chatgptDeviceCode", "loginId": "one",
-        "verificationUrl": account.PAGE, "userCode": "ABCD-12345"}, {}]
+        "verificationUrl": account.PAGE, "userCode": "ABCD-12345"}, {"status":"canceled"}]
     a = account.Account(cli)
     assert a.action("start", "a") == {"deviceCode": "ABCD-12345", "url": account.PAGE}
     assert a.action("status", "a") == {"reason": "pending"}
@@ -42,6 +43,7 @@ def test_private_cli_grant_catalog_and_logout(tmp_path, monkeypatch):
         {"hidden": True, "model": "hidden"}]}, {}, {"account": None}, {"account": {"type": "apiKey"}}]
     a = account.Account(cli)
     assert a.action("grant", "") == {"type": "chatgptAuthTokens", "chatgptAccountId": "fake", "accessToken": "synthetic"}
+    cli.request.assert_called_once_with("account/read", {"refreshToken":False})
     assert a.action("models", "a") == {"models": [{"id": "gpt-6.3-astra", "name": "gpt-6.3-astra",
         "efforts": ["high", "xhigh", "max", "ultra", "persistent"]}]}
     assert a.action("logout", "a") == {"authenticated": False}
@@ -118,3 +120,66 @@ def test_wrong_process_cannot_obtain_grant():
     handler.server.member.pid = 101
     handler.handle()
     handler.server.account.action.assert_not_called()
+
+
+def test_renew_bound_to_active_session(tmp_path, monkeypatch):
+    from agentteams_codex import client
+    import threading
+    monkeypatch.setattr(account, "ROOT", tmp_path)
+    cli = Mock()
+    cli.request.return_value = {"account":{"type":"chatgpt"}}
+    (tmp_path / "auth.json").write_text(json.dumps({"tokens":{"account_id":"same","access_token":"fresh","refresh_token":"never"}}))
+    marker = tmp_path / "generation"
+    auth = account.Account(cli,marker)
+    bridge = object.__new__(client.Client)
+    bridge._lease_closed = threading.Event()
+    bridge._generation, bridge._account_id, bridge.subscription = auth.generation, "same", True
+    bridge._lease_current = lambda: marker.read_text() == bridge._generation
+    bridge.send = Mock()
+    bridge._token_digest = client.hashlib.sha256(b"old").hexdigest()
+    renew = Mock(side_effect=lambda ticket: dict(auth.action("refresh", ticket), generation=auth.generation))
+    monkeypatch.setattr(client, "turn_grant", renew)
+    msg = {"id":42,"params":{"previousAccountId":"same"}}
+    bridge._refresh_subscription(msg)
+    cli.request.assert_called_once_with("account/read", {"refreshToken":False})
+    assert bridge.send.call_args.args[0] == {"id":42,"result":{"chatgptAccountId":"same","accessToken":"fresh","chatgptPlanType":None}}
+    bridge._refresh_subscription({"id":43,"params":{"previousAccountId":"other"}})
+    assert "error" in bridge.send.call_args.args[0] and renew.call_count == 1
+    cli.request.side_effect = OSError("offline")
+    with pytest.raises(OSError):
+        auth.action("logout","a")
+    bridge._refresh_subscription(msg)
+    assert "error" in bridge.send.call_args.args[0] and renew.call_count == 1
+    assert account.Account(cli,marker).action("status","x") == {"authenticated":False}
+    auth.paused.unlink()
+    with pytest.raises(ValueError):
+        auth.action("refresh",bridge._generation)
+
+
+def test_login_lifecycle(tmp_path, monkeypatch):
+    monkeypatch.setattr(account, "ROOT", tmp_path)
+    cli = Mock()
+    cli.request.side_effect = [{"account":None},{"loginId":"one","userCode":"ABCD-1234","verificationUrl":account.PAGE,
+                                "type":"chatgptDeviceCode"},{"account":{"type":"chatgpt"}}]
+    a = account.Account(cli)
+    a.action("start","mine")
+    assert a.paused.exists()
+    cli.next_event.return_value = {"method":"account/login/completed","params":{"loginId":"one","success":True}}
+    assert a.action("status","mine") == {"authenticated":True}
+    assert not a.paused.exists()
+    cli.request.assert_called_with("account/read", {"refreshToken":False})
+
+    with pytest.raises(ValueError):
+        cli.request.side_effect = [{"account": {"type":"chatgpt"}}]
+        a.action("cancel","mine")
+
+
+def test_failed_refresh_never_returns_rejected_token(tmp_path, monkeypatch):
+    monkeypatch.setattr(account, "ROOT", tmp_path)
+    cli = Mock()
+    cli.request.return_value = {"account": {"type": "chatgpt"}}
+    auth = account.Account(cli)
+    (tmp_path / "auth.json").write_text(json.dumps({"tokens": {"access_token":"old", "account_id":"same"}}))
+    with pytest.raises(ValueError, match="renewal failed"):
+        auth.action("refresh", auth.generation + ":" + account.hashlib.sha256(b"old").hexdigest())
+    cli.request.assert_called_once_with("account/read", {"refreshToken":True})
