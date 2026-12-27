@@ -361,6 +361,12 @@ def _turn_progress_kind(state, replied, *, task_shutdown):
     return "failed"
 
 
+def _group_end_status(state, *, task_shutdown):
+    if state is None and task_shutdown:
+        return "stopped"
+    return {"completed": "completed", "interrupted": "stopped"}.get(state, "failed")
+
+
 class Bridge:
     agent_tools = None
     running = None
@@ -2034,7 +2040,7 @@ class Bridge:
                         else:
                             group.settle(group_stop, "stopped" if state == "interrupted" else "rejected",
                                          "" if state == "interrupted" else "run_ended")
-                    group.close({"completed": "completed", "interrupted": "stopped"}.get(state, "failed"))
+                    group.close(_group_end_status(state, task_shutdown=task_shutdown))
                 try:
                     if preview_future:
                         preview_future.cancel()

@@ -24,6 +24,7 @@ sys.path.insert(0, str(transport))
 from agentteams_codex.bridge import (
     Bridge,
     _turn_progress_kind,
+    _group_end_status,
     Journal,
     snapshot_codex,
     restore_codex,
@@ -33,6 +34,13 @@ from agentteams_codex.client import CodexError, RequestRejected
 
 
 class StateTests(unittest.TestCase):
+    def test_task_shutdown_ends_the_old_control_scope_without_failure(self):
+        for state, stopping, expected in [
+                (None, True, "stopped"), (None, False, "failed"), ("failed", True, "failed"),
+                ("interrupted", False, "stopped"), ("completed", True, "completed")]:
+            with self.subTest(state=state, stopping=stopping):
+                self.assertEqual(_group_end_status(state, task_shutdown=stopping), expected)
+
     def test_task_shutdown_closes_only_the_outgoing_turn(self):
         for state, replied, stopping, expected in [
                 (None, False, True, "quiet"), (None, False, False, "failed"),
