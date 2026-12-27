@@ -100,7 +100,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
                 break
     if sandbox == "workspace-write":
         if not Controller.deny:
-            assert Model.marker.read_text().strip() == "confirmed", commands
+            assert Model.marker.is_file() and Model.marker.read_text().strip() == "confirmed", commands
         assert not outside.exists(), "Native shell escaped its writable workspace"
     if Controller.deny:
         assert Controller.rejected and not Model.marker.exists() and not Controller.commits
