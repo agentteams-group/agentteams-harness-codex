@@ -1490,6 +1490,8 @@ class Bridge:
                     self.journal.save()
                     self.finish_task_delivery(client, event, record, native_scope, thread_id)
                     return native_scope.reply() or recovered
+                if native_scope.creation_unconfirmed() is True:
+                    return "未确认创建新任务。请检查任务列表，确认后再试。"
                 if private_inspection(event) or event.get("leader_intake"):
                     from leader_room_input import leader_result
                     return leader_result(recovered, allow_unmarked=not private_inspection(event))
@@ -1997,6 +1999,8 @@ class Bridge:
                                 answer = native_scope.reply()
                                 replied = bool(answer and answer.strip() not in {"", "NO_REPLY"})
                                 return answer
+                            if native_scope.creation_unconfirmed() is True:
+                                return "未确认创建新任务。请检查任务列表，确认后再试。"
                             answer = final_answer(answers, allow_empty=allow_empty_reply)
                             if private_inspection(event) or event.get("leader_intake"):
                                 from leader_room_input import leader_result

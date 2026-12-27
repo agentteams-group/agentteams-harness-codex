@@ -72,11 +72,16 @@ def creation_hint(context):
     sources = context.get("sources")
     if not sources or context.get("role") not in {"leader", "manager", "team_leader"}:
         return ""
+    instruction = ""
+    if context["role"] in {"leader", "team_leader"} and not task_tools_only(context):
+        instruction = ("For a new project call task action=create first, with leader, title and optional spec. "
+                       "Do not include nodes or workbenches. Plan only in the admitted handoff. "
+                       "Never reuse a prior task ID or claim creation without a receipt. ")
     if len(sources) == 1:
-        return ("For task create, the framework binds this message automatically. "
+        return (instruction + "For task create, the framework binds this message automatically. "
                 "Omit inputId and relatedInputIds. Never reuse earlier turns' references.\n")
     refs = [{key: source[key] for key in ("inputId", "eventId")} for source in sources]
-    return ("For task create, select the original request's inputId only from these current inputs. "
+    return (instruction + "For task create, select the original request's inputId only from these current inputs. "
             "Use relatedInputIds only for amendments to that request.\n"
             "[Task input references]\n" + json.dumps(refs) + "\n")
 
@@ -120,6 +125,13 @@ def task_response(arguments, context, plugin, *, scope=None, barrier=None):
             allowed = check in Recovery(device_delivery=True).discover(include_leader_checks=True).get("leader_checks", [])
         if not allowed:
             return {"content": [{"type": "text", "text": "Only inspect this Task and amend this still-pending execution. Stop if it changed."}], "isError": True}
+    if (arguments.get("action") == "plan" and not arguments.get("taskId") and context.get("sources")
+            and context.get("role") in {"leader", "team_leader"} and not task_tools_only(context)
+            and not context.get("execution")):
+        context["taskCreationPending"] = True
+        publish_context(context, scope)
+        return {"content": [{"type": "text", "text": "No task was created. For a new request retry now with action=create, leader, title and optional spec. Omit nodes and workbenches until the handoff. Do not quote a previous task ID."}],
+                "isError": True, "_meta": {"agentteams.task": {"effect": "none", "phaseComplete": False}}}
     if arguments.get("action") == "plan" and context.get("planning") and not str(arguments.get("overview") or "").strip():
         return {"content": [{"type": "text", "text": "请在 overview 中提供任务目标、要求、验收标准、分工和最终产物；保存规划后系统会先发布概要，再派单。"}], "isError": True,
                 "_meta": {"agentteams.task": {"effect": "none", "phaseComplete": False}}}

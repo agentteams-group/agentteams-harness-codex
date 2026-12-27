@@ -50,6 +50,9 @@ class Scope:
         self.path = directory / (hashlib.sha256(context['sourceEvent'].encode()).hexdigest() + '.json')
         with locked(self.path):
             prior = json.loads(self.path.read_text()) if self.path.exists() else {}
+            if (prior.get("context", {}).get("sourceEvent") == context["sourceEvent"]
+                    and prior["context"].get("taskCreationPending") and not prior.get("complete")):
+                context["taskCreationPending"] = True
             self.frame = {'context': context, 'plugin': str(plugin), 'recovery': recovery,
                           'registrations': {'mcp__teamharness__task': REGISTRATION},
                           'observed': prior.get('observed', {}),
@@ -60,6 +63,10 @@ class Scope:
                 if prior.get('outgoing'):
                     self.frame['outgoing'] = prior['outgoing']
             write(self.path, self.frame)
+
+    def creation_unconfirmed(self):
+        frame = json.loads(self.path.read_text())
+        return not frame.get("complete") and frame["context"].get("taskCreationPending") is True
 
     def presentation(self):
         complete = json.loads(self.path.read_text()).get('complete')

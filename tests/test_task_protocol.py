@@ -537,3 +537,25 @@ def test_empty_delivery_review_is_scoped_and_never_selects_files():
     assert "id2" in review(args, ctx)
     task["spec"] = "Give me the verdict"
     assert not review(args, {"completion": "main", "context": task})
+
+
+def test_new_request_cannot_report_creation_from_a_rejected_plan(tmp_path):
+    from agentteams_codex.admission import Scope
+    context = dict(role='leader', sourceEvent='$new', sources=[{'eventId': '$new'}])
+    scope = Scope(tmp_path, tmp_path, context.copy())
+    assert 'action=create first' in task_protocol.creation_hint(context)
+    with patch('agentteams_codex.admission.admit'), patch.object(task_protocol, 'common') as shared:
+        result = task_protocol.task_response(dict(action='plan', title='New', nodes=[]),
+                                              context.copy(), tmp_path, scope=scope.path)
+        shared.assert_not_called()
+        assert result['isError'] and 'action=create' in result['content'][0]['text']
+        assert scope.creation_unconfirmed()
+        restored = Scope(tmp_path, tmp_path, context.copy())
+        assert restored.creation_unconfirmed()
+        shared.return_value.invoke.return_value = dict(result={'ok': True}, phaseComplete=True,
+                                                      receiptId='new', fact='saved', displayText='accepted')
+        task_protocol.task_response(dict(action='create', title='New'), context.copy(),
+                                    tmp_path, scope=restored.path)
+        assert not restored.creation_unconfirmed()
+        assert restored.presentation() == 'accepted'
+    assert not Scope(tmp_path, tmp_path, dict(context, sourceEvent='$other')).creation_unconfirmed()
