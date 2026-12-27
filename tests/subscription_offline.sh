@@ -25,7 +25,26 @@ ctl status "$ticket" | grep -q '"authenticated": false'
 if ctl models "$ticket"; then exit 1; fi
 if ctl grant "$ticket"; then exit 1; fi
 ctl cancel "$ticket" >/dev/null
+/opt/venv/bin/python -I - <<'PYTEST' &
+from agentteams_codex.client import Client
+from pathlib import Path
+import signal, subprocess, threading
+client = object.__new__(Client)
+client._generation = Path("/run/at-chatgpt.generation").read_text()
+client._lease_closed = threading.Event()
+client.proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+threading.Thread(target=client._watch_lease, daemon=True).start()
+Path("/tmp/lease-ready").touch()
+assert client.proc.wait(timeout=10) == -signal.SIGKILL
+PYTEST
+watcher=$!
+for attempt in {1..50}; do
+    if test -f /tmp/lease-ready; then break; fi
+    sleep 0.1
+done
+test -f /tmp/lease-ready
 ctl logout "$ticket" | grep -q '"authenticated": false'
+wait "$watcher"
 test ! -e /home/member/.codex/auth.json
 echo "Offline subscription isolation passed"
 OFFLINE

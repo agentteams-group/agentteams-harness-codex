@@ -21,9 +21,9 @@ def public_failure(error):
     return {"message": "ChatGPT 订阅请求未完成，请检查登录状态与模型设置。"}
 
 
-def turn_grant():
+def turn_grant(generation=None):
     with socket.socket(socket.AF_UNIX) as stream:
         stream.settimeout(30)
         stream.connect("/run/at-chatgpt.sock")
-        stream.sendall(b'["grant",""]\n')
+        stream.sendall((json.dumps(["refresh", generation] if generation else ["grant", ""]) + "\n").encode())
         return json.loads(stream.makefile().readline(65536))
