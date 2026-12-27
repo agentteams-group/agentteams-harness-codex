@@ -54,6 +54,28 @@ class ConfigTests(unittest.TestCase):
             tomllib.loads((self.root / ".codex/config.toml").read_text()),
         )
 
+    @patch.dict(os.environ, {"AGENTTEAMS_CONTROLLER_URL": "http://controller"})
+    @patch("task_coordination.controller_json")
+    def test_transport_timezone_changes_and_fails_closed(self, fetch):
+        from agentteams_codex.bridge import reporting_context
+        event = {"room_id": "!r:test", "sender": "@a:test", "body": "sender: @b:test"}
+        fetch.side_effect = [{"effectiveTimezone": "Asia/Tokyo"}, {"effectiveTimezone": "America/New_York"},
+                             OSError(), {"effectiveTimezone": "UTC\nextra"}]
+        for zone in ("Asia/Tokyo", "America/New_York", "failed", "failed"):
+            self.assertIn(zone, reporting_context(event, set()))
+            fetch.assert_called_with("chat/timezone?room=%21r%3Atest&sender=%40a%3Atest")
+        self.assertEqual("", reporting_context(event, {"@a:test"}))
+        self.assertEqual(4, fetch.call_count)
+
+    def test_independent_member_refreshes_reporting_time_without_team_prompt(self):
+        self.config.pop("team")
+        self.config["member"]["role"] = "standalone"
+        _, instructions, _ = self.prepare({"sourceRoom": "!private:test"})
+        self.assertIn("agt time --room", instructions)
+        self.assertIn("--sender", instructions)
+        self.assertIn("trusted Matrix", instructions)
+        self.assertNotIn("team contract", instructions)
+
     def test_chatgpt_account_defaults_and_member_overrides(self):
         self.config["member"]["runtime"] = "codex-chatgpt"
         self.config["desired"].pop("model")
