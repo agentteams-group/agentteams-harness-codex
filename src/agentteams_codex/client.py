@@ -2,6 +2,7 @@
 
 from collections import deque
 from contextlib import nullcontext
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -37,6 +38,8 @@ class Client:
         subscription = not private and member_runtime() == "codex-chatgpt"
         self.private = private or subscription
         self.subscription = subscription
+        self._lease_closed = threading.Event()
+        self._generation = self._account_id = None
         self.native_effort = native_effort
         self.turn_options = {}
         if subscription:
@@ -100,7 +103,14 @@ class Client:
             self.send({"method": "initialized", "params": {}})
             if subscription:
                 try:
-                    result = self.request("account/login/start", turn_grant())
+                    grant = turn_grant()
+                    self._generation = grant.pop("generation")
+                    self._token_digest = hashlib.sha256(grant["accessToken"].encode()).hexdigest()
+                    self._account_id = grant["chatgptAccountId"]
+                    if not self._lease_current():
+                        raise ValueError()
+                    threading.Thread(target=self._watch_lease, daemon=True).start()
+                    result = self.request("account/login/start", grant)
                     if result.get("type") != "chatgptAuthTokens":
                         raise ValueError()
                 except Exception:
@@ -108,6 +118,47 @@ class Client:
         except Exception:
             self.close()
             raise
+
+    def _lease_current(self):
+        try:
+            return (not self._lease_closed.is_set() and bool(self._generation)
+                    and Path("/run/at-chatgpt.generation").read_text() == self._generation)
+        except OSError:
+            return False
+
+    def _watch_lease(self):
+        while not self._lease_closed.wait(0.25):
+            if not self._lease_current():
+                if self.proc.poll() is None:
+                    try:
+                        os.killpg(self.proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                return
+
+    def _refresh_subscription(self, message):
+        # Never block the event reader (including interrupt and approval).
+        response = {"id": message["id"]}
+        try:
+            previous = (message.get("params") or {}).get("previousAccountId")
+            if (not self.subscription or not self._lease_current() or not self._account_id
+                    or previous not in (None, self._account_id)):
+                raise ValueError()
+            grant = turn_grant(self._generation + ":" + self._token_digest)
+            if (not self._lease_current() or grant.get("generation") != self._generation
+                    or grant.get("chatgptAccountId") != self._account_id
+                    or not isinstance(grant.get("accessToken"), str) or not grant["accessToken"]):
+                raise ValueError()
+            self._token_digest = hashlib.sha256(grant["accessToken"].encode()).hexdigest()
+            response["result"] = {"accessToken": grant["accessToken"],
+                                  "chatgptAccountId": self._account_id, "chatgptPlanType": None}
+        except Exception:
+            response["error"] = {"code": -32000, "message": "reauthorize"}
+        if not self._lease_closed.is_set():
+            try:
+                self.send(response)
+            except (OSError, ValueError):
+                pass
 
     def _read_stderr(self):
         for line in self.proc.stderr:
@@ -128,8 +179,7 @@ class Client:
                     if source.get("error"):
                         source["error"] = public_failure(source["error"])
                 if self.private and method == "account/chatgptAuthTokens/refresh":
-                    # A new turn must re-check the member's current account.
-                    self.send({"id": message["id"], "error": {"code": -32000, "message": "reauthorize"}})
+                    threading.Thread(target=self._refresh_subscription, args=(message,), daemon=True).start()
                     continue
                 if method == "item/reasoning/textDelta" or (bailian_summaries and method == "item/reasoning/summaryTextDelta"):
                     params = message.get("params") or {}
@@ -262,6 +312,7 @@ class Client:
         return self.request(method, params)
 
     def close(self):
+        self._lease_closed.set()
         try:
             self.proc.stdin.close()
         except OSError:

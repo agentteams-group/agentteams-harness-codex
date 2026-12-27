@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
     outside = Path("/opt/agentteams") / f"native-shell-fixture-{root.name}"
     Model.tool_command = f"echo confirmed > {Model.marker}"
     if sandbox == "workspace-write":
-        Model.tool_command += f" && ! touch {outside}"
+        Model.tool_command = f"agt --help >/dev/null && {Model.tool_command} && ! touch {outside}"
     if exit_code:
         Model.tool_command += f"; exit {exit_code}"
     Controller.deny = sys.argv[1] == "deny"
@@ -80,6 +80,9 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
                       AGENTTEAMS_CONTROLLER_URL=f"http://127.0.0.1:{controller.server_port}")
     (home / "config.toml").write_text(f'model = "test-model"\nmodel_provider = "fixture"\n[model_providers.fixture]\n'
         f'name = "fixture"\nbase_url = "http://127.0.0.1:{model.server_port}"\nenv_key = "CODEX_GATEWAY_KEY"\nwire_api = "responses"\n')
+    if sandbox == "workspace-write":
+        with (home / "config.toml").open("a") as config:
+            config.write('[sandbox_workspace_write]\nnetwork_access = true\nexclude_slash_tmp = true\n')
     matrix = WorkerMatrix("codex", device_delivery=True)
     commands = []
     with Client(work, env=dict(os.environ)) as client:
@@ -96,6 +99,8 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             if event.get("method") == "turn/completed":
                 break
     if sandbox == "workspace-write":
+        if not Controller.deny:
+            assert Model.marker.is_file() and Model.marker.read_text().strip() == "confirmed", commands
         assert not outside.exists(), "Native shell escaped its writable workspace"
     if Controller.deny:
         assert Controller.rejected and not Model.marker.exists() and not Controller.commits
