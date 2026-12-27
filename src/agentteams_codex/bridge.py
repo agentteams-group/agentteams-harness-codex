@@ -798,13 +798,13 @@ class Bridge:
         if not approval and is_assistant_digest(event):
             return None
         if approval:
-            return self.matrix.send_content(
-                event["room_id"],
-                {"msgtype": "m.text", "body": text,
-                 **({} if private_inspection(event) else {"m.relates_to": {"m.in_reply_to": {"event_id": event["event_id"]}}}),
-                 "org.agentteams.approval": approval},
-                f"codex:{event['event_id']}:{suffix}",
-            )
+            content = {"msgtype": "m.text", "body": text,
+                       **({} if private_inspection(event) else {"m.relates_to": {"m.in_reply_to": {"event_id": event["event_id"]}}}),
+                       "org.agentteams.approval": approval}
+            transaction = f"codex:{event['event_id']}:{suffix}"
+            if approval.get("status") in {"approved", "rejected", "expired", "cancelled"}:
+                return self.queue_interaction_receipt(event, transaction, content)
+            return self.matrix.send_content(event["room_id"], content, transaction)
         return self.matrix.send_text(
             event["room_id"],
             text,
@@ -821,6 +821,11 @@ class Bridge:
             }]},
         }
         transaction = f"codex:{event['event_id']}:question:{request['_confirmation_id']}:{status}"
+        self.queue_interaction_receipt(event, transaction, content)
+
+    def queue_interaction_receipt(self, event, transaction, content):
+        # Retain the existing journal key across upgrades. Only replay a
+        # terminal card, never a pending request or native decision.
         with self.journal.lock:
             self.journal.data.setdefault("question_receipts", {})[transaction] = {"room": event["room_id"], "content": content}
             self.journal.save()

@@ -265,6 +265,28 @@ class InteractionTests(unittest.TestCase):
         bridge.handle_control({"room_id": "!room:test", "sender": "@human:test", "body": "/approve req-1"})
         self.assertEqual(controls.get_nowait()[1:3], ("/approve", "req-1"))
 
+    def test_terminal_approval_retries_after_restart_without_repeating_the_request(self):
+        event = {"room_id": "!room:test", "event_id": "$turn"}
+        for status in ("approved", "rejected", "expired", "cancelled"):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as temporary:
+                bridge = Bridge.__new__(Bridge)
+                bridge.journal = Journal(Path(temporary) / "journal.json")
+                bridge.matrix = Mock()
+                bridge.matrix.send_content.side_effect = OSError("offline")
+                approval = {"version": 1, "runtime": "codex", "request_id": "1",
+                            "context_id": "thread:turn", "status": status}
+                bridge.reply(event, "Decision", "approval:1:resolved", approval)
+                original = bridge.matrix.send_content.call_args.args
+                self.assertEqual(original[1]["org.agentteams.approval"], approval)
+                self.assertEqual(original[2], "codex:$turn:approval:1:resolved")
+                restored = Bridge.__new__(Bridge)
+                restored.journal = Journal(bridge.journal.path)
+                restored.matrix = Mock()
+                restored.flush_question_receipts()
+                restored.flush_question_receipts()
+                restored.matrix.send_content.assert_called_once_with(*original)
+                self.assertFalse(Journal(bridge.journal.path).data["question_receipts"])
+
     def test_question_receipt_retries_from_persisted_journal_after_restart(self):
         with tempfile.TemporaryDirectory() as temporary:
             bridge = Bridge.__new__(Bridge)
