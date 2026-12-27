@@ -349,6 +349,24 @@ def supplement_text(event_id, body):
     )
 
 
+def _turn_progress_kind(state, replied, *, task_shutdown):
+    if state == "completed":
+        return "completed" if replied else "quiet"
+    if state == "interrupted":
+        return "cancelled"
+    if state is None and task_shutdown:
+        # The outgoing runtime only knows that this turn ended. The Controller
+        # owns recovery and the eventual Task outcome.
+        return "quiet"
+    return "failed"
+
+
+def _group_end_status(state, *, task_shutdown):
+    if state is None and task_shutdown:
+        return "stopped"
+    return {"completed": "completed", "interrupted": "stopped"}.get(state, "failed")
+
+
 class Bridge:
     agent_tools = None
     running = None
@@ -1472,6 +1490,8 @@ class Bridge:
                     self.journal.save()
                     self.finish_task_delivery(client, event, record, native_scope, thread_id)
                     return native_scope.reply() or recovered
+                if native_scope.creation_unconfirmed() is True:
+                    return "未确认创建新任务。请检查任务列表，确认后再试。"
                 if private_inspection(event) or event.get("leader_intake"):
                     from leader_room_input import leader_result
                     return leader_result(recovered, allow_unmarked=not private_inspection(event))
@@ -1549,6 +1569,7 @@ class Bridge:
             advertise_task = bool(task_identity and not direct and find_spec("group_matrix"))
             next_task_advertisement = 0.0
             terminal = None
+            task_shutdown = False
             self.journal.save()
             answers = []
             timeout = os.getenv("CODEX_TASK_TIMEOUT_SECONDS")
@@ -1978,6 +1999,8 @@ class Bridge:
                                 answer = native_scope.reply()
                                 replied = bool(answer and answer.strip() not in {"", "NO_REPLY"})
                                 return answer
+                            if native_scope.creation_unconfirmed() is True:
+                                return "未确认创建新任务。请检查任务列表，确认后再试。"
                             answer = final_answer(answers, allow_empty=allow_empty_reply)
                             if private_inspection(event) or event.get("leader_intake"):
                                 from leader_room_input import leader_result
@@ -2004,6 +2027,7 @@ class Bridge:
                             error.get("message", "Codex turn failed"),
                             http_status=retry_failure.get("httpStatusCode") if retry_failure else None,
                         )
+                task_shutdown = bool(task_identity)
                 client.control("turn/interrupt", thread_id, turn["id"])
                 raise InterruptedError("Worker is shutting down")
             finally:
@@ -2020,16 +2044,14 @@ class Bridge:
                         else:
                             group.settle(group_stop, "stopped" if state == "interrupted" else "rejected",
                                          "" if state == "interrupted" else "run_ended")
-                    group.close({"completed": "completed", "interrupted": "stopped"}.get(state, "failed"))
+                    group.close(_group_end_status(state, task_shutdown=task_shutdown))
                 try:
                     if preview_future:
                         preview_future.cancel()
                     if feedback:
                         feedback[1].cancel()
-                    kind = "cancelled" if state == "interrupted" else "failed"
-                    if state == "completed":
-                        kind = "completed" if replied else "quiet"
-                    tool_progress.finish(kind, silent=silent, answer=leader_answer)
+                    kind = _turn_progress_kind(state, replied, task_shutdown=task_shutdown)
+                    tool_progress.finish(kind, silent=silent or task_shutdown, answer=leader_answer)
                 except Exception as error:
                     trace_event("progress.delivery_failed", event_id=event["event_id"], error_type=type(error).__name__)
                 with self.journal.lock:

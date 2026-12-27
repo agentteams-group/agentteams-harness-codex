@@ -23,6 +23,8 @@ transport = (
 sys.path.insert(0, str(transport))
 from agentteams_codex.bridge import (
     Bridge,
+    _turn_progress_kind,
+    _group_end_status,
     Journal,
     snapshot_codex,
     restore_codex,
@@ -32,6 +34,21 @@ from agentteams_codex.client import CodexError, RequestRejected
 
 
 class StateTests(unittest.TestCase):
+    def test_task_shutdown_ends_the_old_control_scope_without_failure(self):
+        for state, stopping, expected in [
+                (None, True, "stopped"), (None, False, "failed"), ("failed", True, "failed"),
+                ("interrupted", False, "stopped"), ("completed", True, "completed")]:
+            with self.subTest(state=state, stopping=stopping):
+                self.assertEqual(_group_end_status(state, task_shutdown=stopping), expected)
+
+    def test_task_shutdown_closes_only_the_outgoing_turn(self):
+        for state, replied, stopping, expected in [
+                (None, False, True, "quiet"), (None, False, False, "failed"),
+                ("interrupted", False, True, "cancelled"), ("failed", False, True, "failed"),
+                ("completed", True, False, "completed"), ("completed", False, False, "quiet")]:
+            with self.subTest(state=state, stopping=stopping, replied=replied):
+                self.assertEqual(_turn_progress_kind(state, replied, task_shutdown=stopping), expected)
+
     def test_leader_intake_clears_typing_and_uses_the_final_public_answer(self):
         self._leader_turn("PASS", "Created issue #185.")
 
