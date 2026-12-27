@@ -81,6 +81,32 @@ def creation_hint(context):
             "[Task input references]\n" + json.dumps(refs) + "\n")
 
 
+def _report_only_review(arguments, context):
+    """Let the Leader recheck an empty selection against named deliverables."""
+    if (arguments.get("action") != "complete" or arguments.get("artifacts") != []
+            or not context.get("completion") or context["completion"] != arguments.get("taskId")):
+        return
+    task = context.get("context") or {}
+    spec = task.get("spec")
+    if not isinstance(spec, str):
+        return
+    files = [{"name": f["name"], "artifactId": f["artifactId"]}
+             for child in task.get("acceptedResults") or []
+             for f in (child.get("candidate") or {}).get("artifacts") or []
+             if f.get("name") and f.get("artifactId")]
+    if not any(f["name"] in spec for f in files):
+        return
+    selection = [context["completion"], [f["artifactId"] for f in files]]
+    if context.get("reportOnlyReviewed") == selection:
+        return
+    context["reportOnlyReviewed"] = selection
+    return ("No files would be sent. The original request names accepted files. "
+            "Read it again and retry complete with the requested artifact IDs in artifacts. "
+            "Do not attach internal evidence. Only repeat [] for an intentional report-only "
+            "delivery and explain the absence of files in the report. Available files: "
+            + json.dumps(files[:32], ensure_ascii=False))
+
+
 def task_response(arguments, context, plugin, *, scope=None, barrier=None):
     from .admission import load, admit, publish_context, phase_complete
     frame = load(scope)
@@ -96,6 +122,10 @@ def task_response(arguments, context, plugin, *, scope=None, barrier=None):
             return {"content": [{"type": "text", "text": "Only inspect this Task and amend this still-pending execution. Stop if it changed."}], "isError": True}
     if arguments.get("action") == "plan" and context.get("planning") and not str(arguments.get("overview") or "").strip():
         return {"content": [{"type": "text", "text": "请在 overview 中提供任务目标、要求、验收标准、分工和最终产物；保存规划后系统会先发布概要，再派单。"}], "isError": True,
+                "_meta": {"agentteams.task": {"effect": "none", "phaseComplete": False}}}
+    if notice := _report_only_review(arguments, context):
+        publish_context(context, scope)
+        return {"content": [{"type": "text", "text": notice}], "isError": True,
                 "_meta": {"agentteams.task": {"effect": "none", "phaseComplete": False}}}
     try:
         outcome = common(plugin, "task_native").invoke({"operation": "task", "arguments": arguments,

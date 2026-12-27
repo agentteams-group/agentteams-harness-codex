@@ -520,3 +520,20 @@ def test_leader_scan_interval_and_scope():
     assert "evidence" in bridge.leader_reply_evidence(check)
     reply["room_id"] = "!b"
     assert not bridge.leader_reply_evidence(check)
+
+
+def test_empty_delivery_review_is_scoped_and_never_selects_files():
+    asset = {"name": "report.md", "artifactId": "id1"}
+    task = {"spec": "Send report.md", "acceptedResults": [{"candidate": {"artifacts": [asset]}}]}
+    ctx = {"completion": "main", "context": task}
+    args = {"taskId": "main", "action": "complete", "artifacts": []}
+    review = task_protocol._report_only_review
+    assert not review(dict(args, taskId="elsewhere"), ctx)
+    assert not review(dict(args, artifacts=["id1"]), ctx)
+    assert "id1" in review(args, ctx)
+    assert args["artifacts"] == []
+    assert not review(args, ctx)
+    asset["artifactId"] = "id2"
+    assert "id2" in review(args, ctx)
+    task["spec"] = "Give me the verdict"
+    assert not review(args, {"completion": "main", "context": task})
