@@ -349,6 +349,18 @@ def supplement_text(event_id, body):
     )
 
 
+def _turn_progress_kind(state, replied, *, task_shutdown):
+    if state == "completed":
+        return "completed" if replied else "quiet"
+    if state == "interrupted":
+        return "cancelled"
+    if state is None and task_shutdown:
+        # The outgoing runtime only knows that this turn ended. The Controller
+        # owns recovery and the eventual Task outcome.
+        return "quiet"
+    return "failed"
+
+
 class Bridge:
     agent_tools = None
     running = None
@@ -1549,6 +1561,7 @@ class Bridge:
             advertise_task = bool(task_identity and not direct and find_spec("group_matrix"))
             next_task_advertisement = 0.0
             terminal = None
+            task_shutdown = False
             self.journal.save()
             answers = []
             timeout = os.getenv("CODEX_TASK_TIMEOUT_SECONDS")
@@ -2004,6 +2017,7 @@ class Bridge:
                             error.get("message", "Codex turn failed"),
                             http_status=retry_failure.get("httpStatusCode") if retry_failure else None,
                         )
+                task_shutdown = bool(task_identity)
                 client.control("turn/interrupt", thread_id, turn["id"])
                 raise InterruptedError("Worker is shutting down")
             finally:
@@ -2026,10 +2040,8 @@ class Bridge:
                         preview_future.cancel()
                     if feedback:
                         feedback[1].cancel()
-                    kind = "cancelled" if state == "interrupted" else "failed"
-                    if state == "completed":
-                        kind = "completed" if replied else "quiet"
-                    tool_progress.finish(kind, silent=silent, answer=leader_answer)
+                    kind = _turn_progress_kind(state, replied, task_shutdown=task_shutdown)
+                    tool_progress.finish(kind, silent=silent or task_shutdown, answer=leader_answer)
                 except Exception as error:
                     trace_event("progress.delivery_failed", event_id=event["event_id"], error_type=type(error).__name__)
                 with self.journal.lock:
