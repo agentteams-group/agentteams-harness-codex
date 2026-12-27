@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import queue
+from .subscription import member_runtime, public_failure, turn_grant
 import signal
 import shutil
 import subprocess
@@ -29,8 +30,23 @@ class RequestRejected(CodexError):
 
 
 class Client:
+    private = False
+
     def __init__(self, workspace: Path, *, command=None, env=None, timeout=60, trace_context=None, config_args=(),
-                 workspace_prompt=None, bailian_summaries=False):
+                 workspace_prompt=None, bailian_summaries=False, private=False, native_effort=None):
+        subscription = not private and member_runtime() == "codex-chatgpt"
+        self.private = private or subscription
+        self.subscription = subscription
+        self.native_effort = native_effort
+        self.turn_options = {}
+        if subscription:
+            if command:
+                raise CodexError("ChatGPT requires the trusted Codex App Server")
+            command = ["/usr/local/bin/codex-app-server"]
+            config_args = (*config_args, "-c", 'model_provider="openai"', "-c", 'cli_auth_credentials_store="ephemeral"',
+                           "-c", 'chatgpt_base_url="https://chatgpt.com/backend-api/"')
+            env = {k: v for k, v in (os.environ if env is None else env).items()
+                   if k not in {"OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_GATEWAY_KEY"}}
         self.approval_policy = (os.environ if env is None else env).get('CODEX_APPROVAL_POLICY', 'never')
         self.trace_context = {key: value for key, value in (trace_context or {}).items()
                               if key in {"traceparent", "tracestate"} and isinstance(value, str)}
@@ -71,6 +87,7 @@ class Client:
             initialized = self.request(
                 "initialize",
                 {
+                    **({"capabilities": {"experimentalApi": True}} if self.private else {}),
                     "clientInfo": {
                         "name": "agentteams_codex",
                         "title": "AgentTeams Codex Harness",
@@ -81,12 +98,21 @@ class Client:
             if workspace_prompt is not None and not initialized.get("userAgent", "").endswith(" AgentTeamsWorkspacePrompt/1"):
                 raise CodexError("App Server does not support Agent workspace prompts")
             self.send({"method": "initialized", "params": {}})
+            if subscription:
+                try:
+                    result = self.request("account/login/start", turn_grant())
+                    if result.get("type") != "chatgptAuthTokens":
+                        raise ValueError()
+                except Exception:
+                    raise CodexError("ChatGPT authorization required") from None
         except Exception:
             self.close()
             raise
 
     def _read_stderr(self):
         for line in self.proc.stderr:
+            if self.private:
+                continue
             trace_event("runtime.stderr", component="codex.app-server", detail=line.rstrip()[:4096])
 
     def _read(self, bailian_summaries=False):
@@ -96,6 +122,15 @@ class Client:
                 received_ns = time.monotonic_ns()
                 message = json.loads(line)
                 method = message.get("method")
+                if self.private and method in {"turn/completed", "error"}:
+                    params = message.get("params") or {}
+                    source = params.get("turn") or params
+                    if source.get("error"):
+                        source["error"] = public_failure(source["error"])
+                if self.private and method == "account/chatgptAuthTokens/refresh":
+                    # A new turn must re-check the member's current account.
+                    self.send({"id": message["id"], "error": {"code": -32000, "message": "reauthorize"}})
+                    continue
                 if method == "item/reasoning/textDelta" or (bailian_summaries and method == "item/reasoning/summaryTextDelta"):
                     params = message.get("params") or {}
                     if not isinstance(params.get("delta"), str) or not params["delta"]:
@@ -149,6 +184,8 @@ class Client:
             message = self._receive(deadline - time.monotonic())
             if message.get("id") == request_id and "method" not in message:
                 if "error" in message:
+                    if self.private:
+                        raise RequestRejected("Codex request rejected")
                     raise RequestRejected(
                         f"{method}: {message['error'].get('message', 'RPC error')}"
                     )
@@ -158,7 +195,31 @@ class Client:
     def next_event(self, timeout=1):
         return self.pending.popleft() if self.pending else self._receive(timeout)
 
+    def subscription_options(self, model):
+        # A resumed thread can remember prior overrides. Resolve resets against
+        # this authenticated App Server rather than the previous session.
+        cursor = None
+        for _ in range(8):
+            page = self.request("model/list", {"cursor": cursor, "includeHidden": False})
+            for item in page["data"]:
+                if item.get("hidden") or not (item["model"] == model if model else item.get("isDefault")):
+                    continue
+                if self.native_effort and not any(e["reasoningEffort"] == self.native_effort
+                                                  for e in item["supportedReasoningEfforts"]):
+                    raise CodexError("Thinking level unavailable for the selected ChatGPT model")
+                effort = self.native_effort or item.get("defaultReasoningEffort")
+                return {"model": item["model"], **({"effort": effort} if effort else {})}
+            cursor = page.get("nextCursor")
+            if not cursor:
+                break
+        if model:
+            raise CodexError("Model unavailable for this ChatGPT account")
+        return {"effort": self.native_effort} if self.native_effort else {}
+
     def open_thread(self, thread_id, workspace, model, instructions):
+        if getattr(self, "subscription", False) and (thread_id or model or self.native_effort):
+            self.turn_options = self.subscription_options(model)
+            model = self.turn_options.get("model")
         params = {
             "cwd": str(workspace),
             "model": model,
@@ -185,7 +246,7 @@ class Client:
         inputs = [{"type": "text", "text": text}]
         if image:
             inputs.append({"type": "localImage", "path": str(image)})
-        return self.request("turn/start", {"threadId": thread_id, "input": inputs})[
+        return self.request("turn/start", {"threadId": thread_id, "input": inputs, **getattr(self, "turn_options", {})})[
             "turn"
         ]
 

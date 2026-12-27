@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from agentteams_codex.admission import Scope
 from agentteams_codex.agent_tools import AgentTools
 from agentteams_codex.client import Client, CodexError
-from agentteams_codex.config import prepare
+from agentteams_codex.config import native_approval_policy, prepare
 from agentteams_codex.task_protocol import prepare_turn, common
 from agentteams_codex.task_protocol import native_task_metadata
 from agentteams_codex.native_telemetry import trace_attributes
@@ -120,6 +120,8 @@ def main():
         context, fact, _ = prepare_turn(plugin, 'manager', event)
         Model.original_ref = context['sources'][0]['inputId']
         Model.related_ref = common(plugin, 'task_receipt').input_reference('!own:test', '$late-native')
+        if APPROVAL:
+            config['desired']['approvalMode'] = 'ask'
         model, instructions = prepare(config, home, workspace, plugin, agent_tools=True, trace_attributes=trace_attributes(config,event,context))
         if APPROVAL:
             native_config = home / 'config.toml'
@@ -129,7 +131,7 @@ def main():
         agent_tools = AgentTools(plugin)
         scope = Scope(home, plugin, context)
         env = {**os.environ, 'HOME': str(root), 'CODEX_HOME': str(home), 'CODEX_GATEWAY_KEY': 'own-fixture',
-               'AGENTTEAMS_PLUGIN_DIR': str(plugin),
+               'AGENTTEAMS_PLUGIN_DIR': str(plugin), 'CODEX_APPROVAL_POLICY': native_approval_policy(config),
                'NO_PROXY': '127.0.0.1,localhost', 'no_proxy': '127.0.0.1,localhost'}
         env.pop('HTTP_PROXY', None)
         env.pop('HTTPS_PROXY', None)

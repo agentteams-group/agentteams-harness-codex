@@ -3,6 +3,7 @@ import fcntl
 import hashlib
 import json
 import os
+from .subscription import member_runtime
 from pathlib import Path
 import sys
 from contextlib import contextmanager
@@ -98,7 +99,7 @@ def admit(frame):
         if recovery['kind'] == 'task':
             return execute({'action': 'admit_tools', 'identity': recovery['identity'], 'device_delivery': True})
         current = execute({'action': 'matrix.message.current', 'identity': recovery['identity'],
-                           'runtime': 'codex', 'device_delivery': True})
+                           'runtime': member_runtime(), 'device_delivery': True})
         admit_operation(current['execution'].get('checkpoint'))
     result = common(frame['plugin'], 'task_native').invoke(
         {'operation': 'canonical_admit', 'context': frame['context']})

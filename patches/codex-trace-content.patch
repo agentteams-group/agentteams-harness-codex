@@ -1,18 +1,150 @@
 diff --git a/codex-rs/core/src/lib.rs b/codex-rs/core/src/lib.rs
-index aa29dbe..9fa6710 100644
 --- a/codex-rs/core/src/lib.rs
 +++ b/codex-rs/core/src/lib.rs
-@@ -53,6 +53,7 @@ mod image_preparation;
- mod installation_id;
- pub(crate) mod landlock;
- mod native_admission;
+@@ -9,6 +9,7 @@
+ mod apps;
+ mod client;
+ mod client_common;
 +mod native_trace_content;
- pub use landlock::spawn_command_under_linux_sandbox;
- pub(crate) mod mcp;
- mod mcp_skill_dependencies;
+ mod native_admission;
+ mod model_request;
+ mod realtime_context;
+diff --git a/codex-rs/otel/src/provider.rs b/codex-rs/otel/src/provider.rs
+--- a/codex-rs/otel/src/provider.rs
++++ b/codex-rs/otel/src/provider.rs
+@@ -419,14 +419,23 @@
+     }
+
+     pub fn trace_export_filter(meta: &tracing::Metadata<'_>) -> bool {
+-        let target = meta.target();
+-        if meta.is_span() {
+-            // The exporter uses h2 and Tokio. Their root spans escape the
+-            // SDK's suppression and would generate further OTLP exports.
+-            !matches!(target.split("::").next(), Some("h2" | "tokio" | "runtime"))
+-        } else {
+-            is_trace_safe_target(target)
+-        }
++        // Keep the parent spans that carry the submitted W3C context into
++        // native model and tool spans. Other SDK diagnostics stay local.
++        let task_boundary = matches!(
++            (meta.target(), meta.name()),
++            ("codex_core::session::handlers", "submission_dispatch")
++                | ("codex_core::tasks", "turn")
++                | ("codex_core::tasks::worker", "session_task.run")
++                | ("codex_core::tasks::regular", "run_turn")
++                | ("codex_core::mcp_tool_call", "mcp.tools.call")
++                | (
++                    "codex_core::tools::parallel",
++                    "dispatch_tool_call_with_code_mode_result",
++                )
++        );
++        (meta.is_span()
++            && (task_boundary || meta.fields().field("langfuse.observation.type").is_some()))
++            || is_trace_safe_target(meta.target())
+     }
+
+     pub fn metrics(&self) -> Option<&MetricsClient> {
+diff --git a/codex-rs/core/src/session/turn.rs b/codex-rs/core/src/session/turn.rs
+--- a/codex-rs/core/src/session/turn.rs
++++ b/codex-rs/core/src/session/turn.rs
+@@ -3284,7 +3284,11 @@
+     let accept_actor_assessments = turn_context.config.guardian_model_provider.is_none();
+     // This span owns the actual model request through response.completed.
+     // Tool futures are drained later and must not extend inference duration.
++    let capture_content = turn_context.config.otel.log_user_prompt;
++    let mut captured_output = Vec::new();
+     let mut generation_span = Some(tracing::info_span!("gen_ai.chat",
++        langfuse.observation.input = field::Empty,
++        langfuse.observation.output = field::Empty,
+         langfuse.observation.type = "generation",
+         agentteams.model.purpose = "task",
+         gen_ai.operation.name = "chat",
+@@ -3296,6 +3300,12 @@
+         success = false,
+         error.type = field::Empty,
+     ));
++    if capture_content && let Some(span) = generation_span.as_ref() {
++        let input = crate::native_trace_content::content(
++            serde_json::json!({"messages": &prompt.input, "instructions": &prompt.base_instructions.text}),
++        );
++        span.record("langfuse.observation.input", input.as_str());
++    }
+     let prompt = Arc::new(prompt);
+     let mut resampling = crate::guardian::ResponseResampling::new(&sess, &prompt);
+     let interrupt_at_boundary = SamplingInterrupt::enabled(&turn_context);
+@@ -3578,6 +3588,9 @@
+                 }
+             }
+             ResponseEvent::OutputItemDone(item) => {
++                if capture_content {
++                    captured_output.push(serde_json::to_value(&item).unwrap_or_default());
++                }
+                 *saw_output |= responses_metadata.sampling_request_id.is_some();
+                 between_items = true;
+                 // Serving emits one final value immediately before this item's completion.
+@@ -3924,6 +3937,12 @@
+             } => {
+                 if let Some(span) = generation_span.take() {
+                     span.record("success", true);
++                    if capture_content {
++                        let output = crate::native_trace_content::content(
++                            serde_json::Value::Array(std::mem::take(&mut captured_output)),
++                        );
++                        span.record("langfuse.observation.output", output.as_str());
++                    }
+                     if let Some(usage) = token_usage.as_ref() {
+                         span.record("gen_ai.usage.input_tokens", usage.input_tokens);
+                         span.record("gen_ai.usage.cache_read.input_tokens", usage.cached_input());
+diff --git a/codex-rs/core/src/tools/registry.rs b/codex-rs/core/src/tools/registry.rs
+--- a/codex-rs/core/src/tools/registry.rs
++++ b/codex-rs/core/src/tools/registry.rs
+@@ -1080,11 +1080,22 @@
+         let log_payload = tool_log_payload(&invocation.payload, &invocation.source);
+
+         let native_tool_span = tracing::info_span!("tool.execute",
++            langfuse.observation.input = tracing::field::Empty,
++            langfuse.observation.output = tracing::field::Empty,
+             langfuse.observation.type = "tool",
+             tool.name = %tool_name,
+             tool.call_id = %call_id_owned,
+             success = false,
+         );
++        let capture_content = invocation.step_context.turn.config.otel.log_user_prompt;
++        if capture_content {
++            let input = serde_json::from_str(log_payload.as_ref())
++                .unwrap_or_else(|_| serde_json::Value::String(log_payload.to_string()));
++            native_tool_span.record(
++                "langfuse.observation.input",
++                crate::native_trace_content::content(input).as_str(),
++            );
++        }
+         let handler_started_at = Instant::now();
+         let mut result = otel
+             .log_tool_result_with_tags(
+@@ -1107,6 +1118,21 @@
+             Err(_) => false,
+         };
+         native_tool_span.record("success", success);
++        if capture_content {
++            let output = match &result {
++                Ok(response) => serde_json::to_value(
++                    response
++                        .result
++                        .to_response_item(&invocation.call_id, &invocation.payload),
++                )
++                .unwrap_or_default(),
++                Err(error) => serde_json::json!({"error": error.to_string()}),
++            };
++            native_tool_span.record(
++                "langfuse.observation.output",
++                crate::native_trace_content::content(output).as_str(),
++            );
++        }
+         drop(native_tool_span);
+         if let Some(analytics) = control_tool_analytics.as_mut() {
+             analytics.finish(if success {
 diff --git a/codex-rs/core/src/native_trace_content.rs b/codex-rs/core/src/native_trace_content.rs
 new file mode 100644
-index 0000000..b571e31
 --- /dev/null
 +++ b/codex-rs/core/src/native_trace_content.rs
 @@ -0,0 +1,66 @@
@@ -82,127 +214,15 @@ index 0000000..b571e31
 +        assert_eq!(original["password"], "private-value");
 +    }
 +}
-diff --git a/codex-rs/core/src/session/turn.rs b/codex-rs/core/src/session/turn.rs
-index 515edde..77c75f6 100644
---- a/codex-rs/core/src/session/turn.rs
-+++ b/codex-rs/core/src/session/turn.rs
-@@ -1926,9 +1926,13 @@ async fn try_run_sampling_request(
-     .await?;
-     // This span owns the actual model request through response.completed.
-     // Tool futures are drained later and must not extend inference duration.
-+    let capture_content = turn_context.config.otel.log_user_prompt;
-+    let mut captured_output = Vec::new();
-     let mut generation_span = Some(tracing::info_span!("gen_ai.chat",
-         langfuse.observation.type = "generation",
-         agentteams.model.purpose = "task",
-+        langfuse.observation.input = field::Empty,
-+        langfuse.observation.output = field::Empty,
-         gen_ai.operation.name = "chat",
-         gen_ai.request.model = %turn_context.model_info.slug,
-         gen_ai.usage.input_tokens = field::Empty,
-@@ -1938,6 +1942,10 @@ async fn try_run_sampling_request(
-         success = false,
-         error.type = field::Empty,
-     ));
-+    if capture_content && let Some(span) = generation_span.as_ref() {
-+        let input = crate::native_trace_content::content(serde_json::json!({"messages": &prompt.input, "instructions": &prompt.base_instructions.text}));
-+        span.record("langfuse.observation.input", input.as_str());
-+    }
-     let mut stream = crate::native_admission::MODEL_ADMITTED
-         .scope(
-             (),
-@@ -2013,6 +2021,9 @@ async fn try_run_sampling_request(
-         match event {
-             ResponseEvent::Created => {}
-             ResponseEvent::OutputItemDone(item) => {
-+                if capture_content {
-+                    captured_output.push(serde_json::to_value(&item).unwrap_or_default());
-+                }
-                 if let Some((_, mut consumer)) = active_tool_argument_diff_consumer.take()
-                     && let Ok(Some(event)) = consumer.finish()
-                 {
-@@ -2242,6 +2253,10 @@ async fn try_run_sampling_request(
-                 ..
-             } => {
-                 if let Some(span) = generation_span.take() {
-+                    if capture_content {
-+                        let output = crate::native_trace_content::content(serde_json::Value::Array(captured_output));
-+                        span.record("langfuse.observation.output", output.as_str());
-+                    }
-                     span.record("success", true);
-                     if let Some(usage) = token_usage.as_ref() {
-                         span.record("gen_ai.usage.input_tokens", usage.input_tokens);
-diff --git a/codex-rs/core/src/tools/registry.rs b/codex-rs/core/src/tools/registry.rs
-index 600693f..9b65780 100644
---- a/codex-rs/core/src/tools/registry.rs
-+++ b/codex-rs/core/src/tools/registry.rs
-@@ -546,8 +546,15 @@ impl ToolRegistry {
-             langfuse.observation.type = "tool",
-             tool.name = %tool_name_flat,
-             tool.call_id = %call_id_owned,
-+            langfuse.observation.input = tracing::field::Empty,
-+            langfuse.observation.output = tracing::field::Empty,
-             success = false,
-         );
-+        let capture_content = invocation.turn.config.otel.log_user_prompt;
-+        if capture_content {
-+            let input = serde_json::from_str(log_payload.as_ref()).unwrap_or_else(|_| serde_json::Value::String(log_payload.to_string()));
-+            native_tool_span.record("langfuse.observation.input", crate::native_trace_content::content(input).as_str());
-+        }
-         let result = otel
-             .log_tool_result_with_tags(
-                 tool_name_flat.as_ref(),
-@@ -573,6 +580,14 @@ impl ToolRegistry {
-                 },
-             )
-             .await;
-+        if capture_content {
-+            let response = response_cell.lock().await;
-+            let output = match response.as_ref() {
-+                Some(response) => serde_json::to_value(response.result.to_response_item(&response.call_id, &response.payload)).unwrap_or_default(),
-+                None => serde_json::json!({"error": result.as_ref().err().map(ToString::to_string)}),
-+            };
-+            native_tool_span.record("langfuse.observation.output", crate::native_trace_content::content(output).as_str());
-+        }
-         native_tool_span.record("success", matches!(&result, Ok((_, true))));
-         drop(native_tool_span);
-         let success = match &result {
 diff --git a/codex-rs/core/src/tools/parallel.rs b/codex-rs/core/src/tools/parallel.rs
 --- a/codex-rs/core/src/tools/parallel.rs
 +++ b/codex-rs/core/src/tools/parallel.rs
-@@ -126,6 +126,6 @@ impl ToolCallRuntime {
+@@ -309,7 +309,7 @@
+         // Code-mode callbacks can resume outside the turn's local span ancestry.
          let dispatch_span = trace_span!(
              "dispatch_tool_call_with_code_mode_result",
 -            otel.name = %call.tool_name,
 +            otel.name = "tool.dispatch",
              tool_name = %call.tool_name,
-             call_id = call.call_id.as_str(),
-             aborted = false,
-diff --git a/codex-rs/otel/src/provider.rs b/codex-rs/otel/src/provider.rs
-index 305b09e..ce38d48 100644
---- a/codex-rs/otel/src/provider.rs
-+++ b/codex-rs/otel/src/provider.rs
-@@ -186,7 +186,22 @@ impl OtelProvider {
-     }
- 
-     pub fn trace_export_filter(meta: &tracing::Metadata<'_>) -> bool {
--        meta.is_span() || is_trace_safe_target(meta.target())
-+        // Keep the parent spans that carry the submitted W3C context into
-+        // native model and tool spans. Other SDK diagnostics stay local.
-+        let task_boundary = matches!(
-+            (meta.target(), meta.name()),
-+            ("codex_core::session::handlers", "submission_dispatch")
-+                | ("codex_core::tasks", "turn" | "session_task.run")
-+                | ("codex_core::tasks::regular", "run_turn")
-+                | ("codex_core::mcp_tool_call", "mcp.tools.call")
-+                | (
-+                    "codex_core::tools::parallel",
-+                    "dispatch_tool_call_with_code_mode_result",
-+                )
-+        );
-+        (meta.is_span()
-+            && (task_boundary || meta.fields().field("langfuse.observation.type").is_some()))
-+            || is_trace_safe_target(meta.target())
-     }
- 
-     pub fn metrics(&self) -> Option<&MetricsClient> {
+             thread.id = %session.thread_id,
+             conversation.id = %session.thread_id,

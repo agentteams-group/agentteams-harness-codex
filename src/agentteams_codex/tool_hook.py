@@ -1,6 +1,7 @@
 """Fence native Codex tool execution for a claimed ordinary Matrix message."""
 import json
 import os
+from .subscription import member_runtime
 import sys
 import time
 from pathlib import Path
@@ -128,7 +129,7 @@ def scoped_tool(frame, hook, path=None):
         if frame['context'].get('role') == 'manager':
             return
         raise RecoveryConflict('Native tool requires a durable execution admission')
-    request = {'identity': recovery['identity'], 'runtime': 'codex', 'device_delivery': True}
+    request = {'identity': recovery['identity'], 'runtime': member_runtime(), 'device_delivery': True}
     prefix = '' if recovery['kind'] == 'task' else 'matrix.message.'
     if before:
         call = {'id': hook['tool_use_id'], 'name': hook['tool_name'], 'arguments': hook['tool_input']}
@@ -182,7 +183,7 @@ def main():
         else:
             check_phase_tool(context, hook)
             if scoped:
-                checkpoint_tool(WorkerMatrix("codex", device_delivery=True), json.loads(scoped), hook)
+                checkpoint_tool(WorkerMatrix(member_runtime(), device_delivery=True), json.loads(scoped), hook)
     except Exception as error:
         if frame and hook.get("hook_event_name") == "PreToolUse":
             from .admission import locked, write

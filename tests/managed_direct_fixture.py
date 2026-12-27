@@ -65,6 +65,9 @@ class Controller(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         assert self.headers['Authorization'] == 'Bearer fixture'
         assert self.headers['X-AgentTeams-Process-ID'] == 'fixture-process'
+        if self.path == '/api/v1/tasks/native-operations':
+            assert body['mode'] == 'admit', body
+            return self.reply({'mode': 'admitted'})
         assert body['instance_id'] == 'fixture-instance'
         if self.path == '/api/v1/runtime/matrix':
             snapshot = self.server.snapshot

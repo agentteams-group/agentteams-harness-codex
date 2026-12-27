@@ -1,11 +1,18 @@
 #!/bin/bash
+runtime=codex
+if [[ "${AGENTTEAMS_CODEX_SUBSCRIPTION:-}" == 1 ]]; then
+    runtime=codex-chatgpt
+fi
 if [ "${AGENTTEAMS_LOG_CAPTURED:-}" != "1" ]; then
-    exec python3 "${AGENTTEAMS_LOG_LIB_DIR:-/opt/agentteams/scripts/lib}/runtime_supervisor.py" --runtime codex -- bash "$0" "$@"
+    exec python3 "${AGENTTEAMS_LOG_LIB_DIR:-/opt/agentteams/scripts/lib}/runtime_supervisor.py" --runtime "$runtime" -- bash "$0" "$@"
 fi
 python3 "${AGENTTEAMS_LOG_LIB_DIR:-/opt/agentteams/scripts/lib}/runtime_observability.py" bootstrap
 
 set -euo pipefail
 
+if [[ "${AGENTTEAMS_CODEX_SUBSCRIPTION:-}" == 1 && "$EUID" == 0 ]]; then
+    exec /opt/venv/bin/python -I /opt/at/account.py serve
+fi
 source /etc/profile.d/agent-tools-path.sh
 source /opt/agentteams/scripts/lib/agentteams-env.sh
 AGENTTEAMS_WORKER_NAME="${AGENTTEAMS_WORKER_NAME:?AGENTTEAMS_WORKER_NAME is required}"
@@ -49,12 +56,12 @@ for attempt in $(seq 1 12); do
 done
 # An explicit developer-account mount is separate from object-storage state.
 # Your auth.json is never included in a session snapshot.
-if [ "${CODEX_AUTH_MODE:-gateway}" = chatgpt ] && { [ -z "${AGENTTEAMS_CONTROLLER_URL:-}" ] || [ "${AGENTTEAMS_AGENT_ROLE:-worker}" = manager ]; }; then
+if [ "$runtime" = codex ] && [ "${CODEX_AUTH_MODE:-gateway}" = chatgpt ] && { [ -z "${AGENTTEAMS_CONTROLLER_URL:-}" ] || [ "${AGENTTEAMS_AGENT_ROLE:-worker}" = manager ]; }; then
     cp "${CODEX_AUTH_FILE:?CODEX_AUTH_FILE is required in chatgpt mode}" "${CODEX_HOME}/auth.json"
     chmod 600 "${CODEX_HOME}/auth.json"
 fi
 export PYTHONPATH="/opt/agentteams/scripts/lib:/opt/agentteams/transport${PYTHONPATH:+:${PYTHONPATH}}"
 if [ -n "${AGENTTEAMS_STORAGE_PREFIX:-}" ]; then
-    python3 /opt/agentteams/scripts/lib/harness_health.py --runtime codex --member "${AGENTTEAMS_WORKER_NAME}" --parent "$$" &
+    python3 /opt/agentteams/scripts/lib/harness_health.py --runtime "$runtime" --member "${AGENTTEAMS_WORKER_NAME}" --parent "$$" &
 fi
 exec /opt/venv/bin/agentteams-codex

@@ -39,6 +39,7 @@ jobs:
             -e AT_SOURCE=/opt/agentteams/transport \
             -e AGENTTEAMS_PLUGIN_DIR=/opt/agentteams/plugins/teamharness \
             -e AT_ASSISTANT_TEST_SUPPORT=/at-tests \
+            -v "${{ github.workspace }}/harness/scripts:/scripts:ro" \
             -v "${{ github.workspace }}/at/tests/lib:/at-tests:ro" \
             -v "${{ github.workspace }}/harness/tests:/tests:ro" \
             codex-harness-test -ec '/opt/venv/bin/python3 -m pip install --target /tmp/test-deps "pytest>=9,<10"; PYTHONPATH=/tmp/test-deps:$PYTHONPATH /opt/venv/bin/python3 -m pytest /tests -v'
@@ -46,6 +47,8 @@ jobs:
             codex-harness-test /tests/native_input_smoke.py
           docker run --rm --network none --entrypoint /opt/venv/bin/python3 -v "${{ github.workspace }}/harness/tests:/tests:ro" \
             codex-harness-test /tests/native_context_smoke.py
+          docker run --rm --network none --entrypoint /opt/venv/bin/python3 -v "${{ github.workspace }}/harness/tests:/tests:ro" \
+            codex-harness-test /tests/native_handoff_context_smoke.py
           for decision in allow deny; do
             docker run --rm --network none --entrypoint /opt/venv/bin/python3 -v "${{ github.workspace }}/harness/tests:/tests:ro" \
               codex-harness-test /tests/native_tool_smoke.py "$decision"
