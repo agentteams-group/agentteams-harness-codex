@@ -95,6 +95,16 @@ def begin_scoped_tool(path, request, call, delegated):
                 operation = {}
             if operation.get("state") != "started" or operation.get("id") != pending["operation"]:
                 admit(frame)
+                if call.get("name", "").startswith("mcp__"):
+                    # Native approval can run another guarded model request.
+                    # Save only the review identity until the SDK accepts the call.
+                    reviews = frame.setdefault("mcp_reviews", {})
+                    if call["id"] in reviews:
+                        raise RecoveryConflict("Duplicate native MCP call")
+                    reviews[call["id"]] = {"name": call["name"], "digest": Recovery.digest(call["arguments"]),
+                                           "delegated": delegated}
+                    write(path, frame)
+                    return
                 if not delegated:
                     # Only fence the restart boundary. A later command (e.g. a test
                     # after another edit) can legitimately reuse the same input.
@@ -110,6 +120,34 @@ def begin_scoped_tool(path, request, call, delegated):
         time.sleep(min(delay, max(0, deadline - time.monotonic())))
         delay = min(delay * 2, 4)
     raise RecoveryConflict("Previous tool still requires verification")
+
+
+def dispatch_mcp(path, request):
+    """Claim the approved call immediately before native argument preparation."""
+    from task_recovery_rpc import execute
+    from .admission import admit, locked, load, write
+
+    with locked(path):
+        frame = load(path)
+        recovery = frame.get("recovery")
+        if not recovery and frame["context"].get("role") == "manager":
+            return  # Managers have no Worker journal.
+        key = request["callId"]
+        review = frame.get("mcp_reviews", {}).get(key)
+        if (not recovery or not review or review.get("dispatched")
+                or review["digest"] != Recovery.digest(request["arguments"])):
+            raise RecoveryConflict("Missing, changed or already dispatched MCP call")
+        check_phase_tool(frame["context"], {"tool_name": review["name"]})
+        admit(frame)
+        if not review["delegated"]:
+            call = {"id": key, "name": review["name"], "arguments": request["arguments"],
+                    "pre_effect_error_codes": ["MCP_NOT_DISPATCHED"]}
+            action = "begin_tools" if recovery["kind"] == "task" else "matrix.message.begin_tools"
+            operation = execute({"action": action, "identity": recovery["identity"],
+                                 "runtime": member_runtime(), "device_delivery": True, "calls": [call]})
+            frame["native_tool"] = {"identity": recovery["identity"], "operation": operation}
+        review["dispatched"] = True
+        write(path, frame)
 
 
 def scoped_tool(frame, hook, path=None):
@@ -147,6 +185,16 @@ def scoped_tool(frame, hook, path=None):
         elif not delegated:
             execute({**request, 'calls': [call]})
         return
+    if path is not None and hook["tool_name"].startswith("mcp__"):
+        from .admission import locked, load, write
+        with locked(path):
+            saved = load(path)
+            review = saved.get("mcp_reviews", {}).pop(hook["tool_use_id"], None)
+            if saved.get("recovery") != recovery or not review or review["name"] != hook["tool_name"]:
+                raise RecoveryConflict("Unmatched MCP response")
+            write(path, saved)
+            if not review.get("dispatched"):
+                return  # Declined or cancelled while still awaiting approval.
     if delegated:
         return
     # A started operation blocks normal admission. Only the owned finish path

@@ -167,6 +167,11 @@ def main():
     path = Path(os.environ[ENV])
     frame = load()
     home = Path(os.environ['CODEX_HOME'])
+    if request['mode'] == 'mcp_dispatch':
+        from .tool_hook import dispatch_mcp
+        dispatch_mcp(path, request)
+        print(json.dumps({'ok': True}))
+        return
     if request['mode'] == 'ack':
         observed = {}
         for receipt in request['receipts']:
