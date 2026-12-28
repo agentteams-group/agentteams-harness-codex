@@ -73,6 +73,7 @@ class MCP(BaseHTTPRequestHandler):
         elif method == "tools/list":
             result = {"tools": [{"name": "record", "description": "Fixture write", "inputSchema": {"type": "object"}}]}
         elif method == "tools/call":
+            assert Controller.commits == ["started"], Controller.commits
             type(self).calls += 1
             if Model.mode == "mcp-http":
                 self.send_error(503, "Fixture returned a failure")
