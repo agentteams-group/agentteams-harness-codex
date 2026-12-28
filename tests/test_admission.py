@@ -23,6 +23,25 @@ def hook(event='PreToolUse', name='mcp__teamharness__task'):
 
 
 class AdmissionTests(unittest.TestCase):
+    def test_stuck_tool_wait_is_bounded_and_never_replaces_pending_work(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'scope.json'
+            state = frame()
+            identity = state['recovery']['identity']
+            state['native_tool'] = dict(identity=identity, operation='pending')
+            admission.write(path, state)
+            current = {'task': {'execution': {'checkpoint': {'operation': dict(id='pending', state='started')}}}}
+            elapsed = []
+            with patch.object(tool_hook, 'time') as clock, patch('task_recovery_rpc.execute', return_value=current) as rpc:
+                clock.monotonic.side_effect = lambda: sum(elapsed)
+                clock.sleep.side_effect = elapsed.append
+                with self.assertRaises(RecoveryConflict):
+                    tool_hook.begin_scoped_tool(path, {'identity': identity}, {}, False)
+            self.assertEqual(sum(elapsed), 60)
+            self.assertLess(rpc.call_count, 25)
+            self.assertTrue(all(c.args[0]['action'] == 'current' for c in rpc.call_args_list))
+            self.assertEqual(json.loads(path.read_text()), state)
+
     def test_recovered_shell_replay_stops_before_begin_but_new_work_is_admitted(self):
         from task_recovery import Recovery
         with TemporaryDirectory() as directory:
