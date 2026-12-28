@@ -75,7 +75,11 @@ def begin_scoped_tool(path, request, call, delegated):
     from task_recovery_rpc import execute
     from .admission import admit, locked, write
 
-    while True:
+    # Leave room for the final authority read before the managed hook's
+    # 120-second deadline. A timed-out waiter cannot clear the owner's tool.
+    deadline = time.monotonic() + 60
+    delay = 0.25
+    while time.monotonic() < deadline:
         with locked(path):
             frame = json.loads(path.read_text())
             recovery = frame.get("recovery")
@@ -103,7 +107,9 @@ def begin_scoped_tool(path, request, call, delegated):
                     frame["native_tool"] = {"identity": request["identity"], "operation": admitted}
                     write(path, frame)
                 return
-        time.sleep(0.25)
+        time.sleep(min(delay, max(0, deadline - time.monotonic())))
+        delay = min(delay * 2, 4)
+    raise RecoveryConflict("Previous tool still requires verification")
 
 
 def scoped_tool(frame, hook, path=None):
