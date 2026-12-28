@@ -16,6 +16,7 @@ from matrix_channel import matrix_transaction_id, outbox_transaction_key
 from matrix_bridge import (changed_outbox_files, reply_mention_user_ids, snapshot_outbox,
                            source_agent_reply_user_id, workspace_output_path)
 from task_coordination import NotificationUnavailable, requires_room_history
+from task_operation import admitted_calls, result_bytes
 from task_recovery import Recovery, RecoveryConflict, RecoveryUnavailable
 from worker_matrix_delivery import confirm_bound
 from worker_matrix_history import history_blocking
@@ -27,6 +28,19 @@ from worker_matrix_state import WorkerMatrix, dispatch_input, matrix_event_key
 from .admission import NativeAdmissionBlocked
 from .native_input import commit_source, rollout_digest, rollout_path
 from .task_protocol import InactiveTaskPhase, common
+
+
+ADMISSION_FAILURE = "处理失败：此前的任务操作尚需核验，本轮已停止。后续消息可以继续处理。"
+
+
+def recoverable_operation(execution):
+    operation = (execution.get("checkpoint") or {}).get("operation") or {}
+    calls = admitted_calls(operation)
+    # A control needs its native consume/retire decision as well as a tool return.
+    if (operation.get("state") == "started" and calls
+            and all(call.get("name") and call["name"] != "codex.control" for call in calls)):
+        return operation.get("id")
+    return None
 
 
 def turn_slot(event):
@@ -48,6 +62,7 @@ class ManagedMatrix:
         self.receipts = Receipts(bridge.home.parent)
         self.joined = set()
         self.available = set()
+        self.receipt_checks = {}
         self.scan_confirmed = False
         self.degraded_history_rooms = set()
         self.raw = RawWorkerSync(self.matrix, bridge.matrix, bridge.user_id, self.classify, self.observe,
@@ -192,6 +207,8 @@ class ManagedMatrix:
         failures = dict(failures)
         self.degraded_history_rooms = {room for room, coverage in state["rooms"].items()
                                        if coverage.get("gaps") and not history_blocking(snapshot, room)}
+        for stale in self.receipt_checks.keys() - set(state["pending"]):
+            self.receipt_checks.pop(stale, None)
         cached = self.matrix.read_batch(state["pending"]) if snapshot.get("input_batch") is True else {}
         for key in state["pending"]:
             item = None
@@ -230,8 +247,14 @@ class ManagedMatrix:
             execution = item.get("execution") or {}
             cp = execution.get("checkpoint") or {}
             if (execution.get("state") == "cancelled" or cp.get("delivery") == "delivered"
-                    or (cp.get("operation") or {}).get("state") in {"unknown", "started"}):
+                    or (cp.get("operation") or {}).get("state") == "unknown"):
                 return None
+            if (cp.get("operation") or {}).get("state") == "started":
+                # Check storage on the room thread, never during shared sync.
+                if not recoverable_operation(execution) or time.monotonic() < self.receipt_checks.get(key, 0):
+                    return None
+                return event
+            self.receipt_checks.pop(key, None)
             # The current request's exact saved result is authoritative.
             # Retrying its delivery never replays a slash command or tool.
             if not item.get("promoted_for") and cp.get("delivery") != "pending" and self.control(event):
@@ -403,11 +426,31 @@ class ManagedMatrix:
         event = record["event"]
         key = event["shared_key"]
         entry = matrix.message(key)
-        if entry["recovery"] in {"verify", "backfill"}:
+        if entry["recovery"] == "backfill":
             return
+        operation = None
+        if entry["recovery"] == "verify":
+            from native_tool_returns import load
+            execution = entry["execution"]
+            operation = recoverable_operation(execution)
+            if not operation or time.monotonic() < self.receipt_checks.get(key, 0):
+                return
+            self.receipt_checks[key] = time.monotonic() + 60
+            stored = load({"event_key": key, "generation": execution["generation"]}, operation)
+            if not stored:
+                return
+            result_bytes(execution["checkpoint"], operation, stored["results"])
+            # The SDK rechecks ownership and commits the staged return on claim.
         claim = matrix.message_claim(key)
+        if operation and claim["recovery"] == "resume":
+            checkpoint = claim["execution"].get("checkpoint") or {}
+            if operation not in (checkpoint.get("completed_steps") or []):
+                raise RecoveryConflict("Staged tool return was not committed")
         identity = claim["identity"]
-        if claim["recovery"] == "resume":
+        if claim["recovery"] == "resume" and record.get("native_admission_failed"):
+            # Admission failed before the previous process could persist its failure reply.
+            claim = matrix.message_save_reply(identity, ADMISSION_FAILURE)
+        elif claim["recovery"] == "resume":
             if record.get("legacy_status") and not claim["execution"].get("checkpoint"):
                 matrix.message_checkpoint(identity, {"version": 1, "operation": {"state": "unknown",
                     "id": "legacy-codex:" + key, "evidence": "Previous Codex admission: " + record["legacy_status"]}})
@@ -460,7 +503,7 @@ class ManagedMatrix:
                 record.pop("task_presentation", None)
                 record["native_admission_failed"] = True
                 self.bridge.journal.save()
-                claim = matrix.message_save_reply(identity, "处理失败：此前的任务操作尚需核验，本轮已停止。后续消息可以继续处理。")
+                claim = matrix.message_save_reply(identity, ADMISSION_FAILURE)
             except InactiveTaskPhase:
                 # The Controller's phase receipt is terminal. Retire this
                 # admitted input instead of retrying it ahead of new work.
