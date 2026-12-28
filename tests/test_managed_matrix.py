@@ -19,10 +19,95 @@ from worker_matrix_state import matrix_event_key
 
 
 class ManagedTests(unittest.TestCase):
+    def test_confirmed_return_is_committed_by_shared_claim_before_failure_reply(self):
+        from task_operation import begin
+        from native_tool_returns import stage
+        from worker_matrix_state import WorkerMatrix
+        key = matrix_event_key("!room:test", "$msg")
+        op, cp = begin(None, key, [{"id": "a", "name": "write", "arguments": {}}])
+        previous = dict(event_key=key, generation=1, instance_id="old", process_id="previous")
+        execution = dict(previous, state="needs_verification", runtime="codex", checkpoint=cp)
+        view = dict(execution=execution, recovery="verify", instance_id="new", etag="v1",
+                    runtime="codex", input={"room_id": "!room:test", "event_id": "$msg"})
+        actions = []
+
+        def request(method, path, *args):
+            if method == "POST":
+                body = args[0]
+                actions.append(body["action"])
+                if body["action"] == "claim":
+                    execution.update(instance_id="new", process_id="current", generation=2)
+                else:
+                    execution.update(state="active", checkpoint=body["checkpoint"])
+                    view["recovery"] = "resume"
+            return view
+
+        managed = ManagedMatrix.__new__(ManagedMatrix)
+        managed.bridge, managed.receipt_checks = Mock(), {}
+        managed.matrix = WorkerMatrix("codex", recovery=Mock(process="current", request=request))
+        managed.matrix._message_artifact = Mock(return_value={"key": "evidence"})
+        managed.matrix.message_save_reply = Mock(return_value={"recovery": "done"})
+        with tempfile.TemporaryDirectory() as root, patch.dict(
+                os.environ, TEAMHARNESS_RUNTIME_CONFIG=str(Path(root) / "runtime.yaml"),
+                AGENTTEAMS_STORAGE_PREFIX=""), patch("worker_activity.record"):
+            stage(previous, op, [{"id": "a", "content": "done"}])
+            managed.message_turn({"event": {"shared_key": key}, "native_admission_failed": True})
+        self.assertEqual(actions, ["claim", "checkpoint"])
+        self.assertEqual(execution["checkpoint"]["completed_steps"], [op])
+        self.assertEqual(execution["checkpoint"]["operation"]["state"], "verified")
+        managed.matrix.message_save_reply.assert_called_once()
+        managed.bridge.run_turn.assert_not_called()
+
+    def test_staged_return_recovery_only_for_verified_native_calls(self):
+        from task_operation import begin
+        from native_tool_returns import stage
+        key = matrix_event_key("!room:test", "$msg")
+        managed = ManagedMatrix.__new__(ManagedMatrix)
+        managed.joined = {"!room:test"}
+        managed.raw, managed.bridge, managed.matrix = Mock(), Mock(), Mock()
+        managed.bridge.user_id = "@worker:test"
+        managed.matrix.recovery.process = "current"
+        managed.event = Mock(return_value={"body": "hello", "room_id": "!room:test", "event_id": "$msg"})
+        managed.control = Mock()
+        identity = dict(event_key=key, generation=1, instance_id="old", process_id="previous")
+        for tool, call_id, allowed in (("codex.control", "a", False), ("Bash", "wrong", False),
+                                       ("Bash", None, False), ("Bash", "a", True)):
+            with self.subTest(tool=tool, call=call_id), tempfile.TemporaryDirectory() as root, patch.dict(
+                    os.environ, TEAMHARNESS_RUNTIME_CONFIG=str(Path(root) / "runtime.yaml"),
+                    AGENTTEAMS_STORAGE_PREFIX=""):
+                op, cp = begin(None, key, [{"id": "a", "name": tool, "arguments": {}}])
+                if call_id:
+                    stage(identity, op, [{"id": call_id, "content": "done"}])
+                execution = dict(identity, state="needs_verification", checkpoint=cp)
+                item = dict(room_id="!room:test", event_id="$msg", intent="message", execution=execution,
+                            input={"type": "m.room.message", "content": {"body": "hello"}})
+                managed.matrix.message.return_value = dict(execution=execution, recovery="verify")
+                managed.matrix.message_claim.return_value = {
+                    "recovery": "resume", "identity": identity,
+                    "execution": {"checkpoint": {"completed_steps": [op]}}}
+                managed.receipt_checks = {}
+                managed.matrix.reset_mock()
+                event = managed.pending_event({"state": {"rooms": {}}}, key, item)
+                if event:
+                    if call_id == "wrong":
+                        with self.assertRaises(RecoveryConflict):
+                            managed.message_turn({"event": event})
+                    else:
+                        managed.matrix.message_save_reply.return_value = {"recovery": "done"}
+                        managed.message_turn({"event": event, "native_admission_failed": True})
+                    self.assertIsNone(managed.pending_event({"state": {"rooms": {}}}, key, item))
+                self.assertEqual(managed.matrix.message_claim.called, allowed)
+                managed.control.assert_not_called()
+                if allowed:
+                    managed.matrix.message_claim.assert_called_once_with(key)
+                    managed.matrix.message_save_reply.assert_called_once()
+                    managed.bridge.run_turn.assert_not_called()
+
     def test_promoted_supplement_in_a_joined_task_room_is_an_ordinary_input(self):
         room, worker, sender, event_id = "!task:test", "@worker:test", "@human:test", "$supplement"
         key = matrix_event_key(room, event_id)
         managed = ManagedMatrix.__new__(ManagedMatrix)
+        managed.receipt_checks = {}
         managed.joined = {room}
         managed.bridge = Mock(user_id=worker, agent_ids={worker}, config={}, rooms={room: "team"})
         managed.raw = Mock()
@@ -229,6 +314,7 @@ class ManagedTests(unittest.TestCase):
             return {"room_id": room, "event_id": event, "intent": "message", "input": {},
                     "execution": {"checkpoint": checkpoint}}
         managed = ManagedMatrix.__new__(ManagedMatrix)
+        managed.receipt_checks = {}
         managed.scan_confirmed = False
         managed.joined = {legacy, degraded, active, healthy}
         managed.bridge = Mock(user_id="@worker:t")
@@ -266,6 +352,7 @@ class ManagedTests(unittest.TestCase):
     def test_pending_room_failure_retains_authority_gate_and_leaves_healthy_work(self):
         blocked, healthy = "!blocked:t", "!healthy:t"
         managed = ManagedMatrix.__new__(ManagedMatrix)
+        managed.receipt_checks = {}
         managed.scan_confirmed = False
         managed.joined = {blocked, healthy}
         managed.bridge = Mock(user_id="@worker:t")
@@ -530,6 +617,7 @@ class ManagedTests(unittest.TestCase):
     def test_receipts_follow_the_authenticated_worker_transport(self):
         with tempfile.TemporaryDirectory() as directory:
             managed = ManagedMatrix.__new__(ManagedMatrix)
+            managed.receipt_checks = {}
             managed.receipts = Receipts(directory)
             managed.bridge = Mock(user_id="@worker:test", rooms={}, config={}, agent_ids=set())
             managed.bridge.matrix.request.return_value = {"joined_rooms": ["!room:test"]}
