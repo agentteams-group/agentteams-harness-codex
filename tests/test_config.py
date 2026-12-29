@@ -43,7 +43,8 @@ class ConfigTests(unittest.TestCase):
         }
 
     def test_worker_loads_only_execution_and_artifacts(self):
-        self.plugin = Path(os.environ["AT_SOURCE"]).resolve() / "plugins/teamharness"
+        plugin = os.environ.get("AGENTTEAMS_PLUGIN_DIR")
+        self.plugin = Path(plugin) if plugin else Path(os.environ["AT_SOURCE"]).resolve() / "plugins/teamharness"
         _, instructions, _ = self.prepare()
         self.assertIn("## Execute as Worker", instructions)
         self.assertIn("## Read artifacts", instructions)
