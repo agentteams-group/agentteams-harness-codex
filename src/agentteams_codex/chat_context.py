@@ -18,13 +18,16 @@ def compatible_room_thread(home, thread_id, config):
     # The gateway and ChatGPT share a journal, but not a native provider or
     # necessarily a home directory. Never resume the other provider's thread.
     match = rollout_metadata(home, thread_id)
-    if match:
-        provider = match[1].get("model_provider")
-        if provider in ("agentteams", "openai"):
-            current = "agentteams" if responses_gateway(config) else "openai"
-            if provider != current:
-                return None
+    if match and not compatible_provider(match[1], config):
+        return None
     return thread_id
+
+
+def compatible_provider(metadata, config):
+    provider = metadata.get("model_provider")
+    if provider not in ("agentteams", "openai"):
+        return True  # Legacy rollouts have no provider marker.
+    return provider == ("agentteams" if responses_gateway(config) else "openai")
 
 
 def usage(path):
@@ -126,7 +129,7 @@ class ChatContext:
             return None
         previous = data["events"].get(binding["event_id"])
         if previous and previous["status"] == "completed" and previous["event"]["room_id"] == room:
-            return previous.get("thread_id")
+            return compatible_room_thread(bridge.home, previous.get("thread_id"), bridge.config)
 
     def request(self, room, action):
         with self.lock:
