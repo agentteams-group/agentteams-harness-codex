@@ -33,6 +33,7 @@ jobs:
           docker build --build-context at=./at -t codex-harness-test ./harness
           docker run --rm --entrypoint mc codex-harness-test --version
           docker run --rm -i --network none --entrypoint bash codex-harness-test < harness/tests/protected_entrypoint_smoke.sh
+          docker run --rm -i --network none --user 10302:10302 --entrypoint bash codex-harness-test < harness/tests/subscription_restart_smoke.sh
           docker run --rm --user 65534:65534 --entrypoint mc codex-harness-test --version
           docker run --rm --entrypoint agt codex-harness-test worker report-ready --help
           docker run --rm --entrypoint sh \
@@ -91,6 +92,9 @@ jobs:
           docker run --rm "${opts[@]}" \
             --entrypoint /opt/venv/bin/python3 -v "${{ github.workspace }}/harness/tests:/tests:ro" \
             codex-harness-test /tests/native_tool_smoke.py allow workspace-write
+          docker run --rm "${opts[@]}" \
+            --user 10302:10302 --entrypoint /opt/venv/bin/python3 -v "${{ github.workspace }}/harness/tests:/tests:ro" \
+            codex-harness-test /tests/native_code_mode_smoke.py
       - name: Verify native stop and supplement against App Server
         run: make -C harness direct-control-smoke IMAGE=codex-harness-test VERSION=latest
       - name: Verify native Trace correlation and content capture

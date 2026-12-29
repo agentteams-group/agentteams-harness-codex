@@ -49,6 +49,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN --mount=type=cache,target=/root/.npm npm install --global --no-audit --no-fund --loglevel=info \
     --registry="${NPM_REGISTRY}" --fetch-timeout=60000 --fetch-retries=1 "@openai/codex@${CODEX_VERSION}"
 COPY --from=native-sdk /usr/local/bin/codex-app-server /usr/local/bin/codex-app-server
+# App Server resolves the code-mode host beside its own executable.
+# Reuse the matching native companion from the platform-specific npm package.
+RUN set -eu; \
+    set -- "$(npm root -g)"/@openai/codex/node_modules/@openai/codex-linux-*/vendor/*/bin/codex-code-mode-host; \
+    test "$#" -eq 1; test -x "$1"; \
+    ln -s "$1" /usr/local/bin/codex-code-mode-host; \
+    /usr/local/bin/codex-code-mode-host --help >/dev/null
 COPY --from=mc /usr/bin/mc /usr/local/bin/mc.bin
 COPY --from=public-cli /out/agt /usr/local/bin/agt
 # AT is a named BuildKit context, pinned by Makefile or overridden for local tests.

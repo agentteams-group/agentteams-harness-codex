@@ -32,9 +32,15 @@ class Model(BaseHTTPRequestHandler):
         elif not type(self).sent_tool:
             type(self).sent_tool = True
             names = [t.get('name') for t in request.get('tools', [])]
-            assert 'exec_command' in names, names
-            item = {'id': 'fc_control', 'type': 'function_call', 'call_id': 'call_control',
-                'name': 'exec_command', 'arguments': json.dumps({'cmd': self.tool_command, 'yield_time_ms': 10000})}
+            if getattr(self, 'code_mode', False):
+                assert 'exec' in names, names
+                code = 'text((await tools.exec_command(' + json.dumps({'cmd': self.tool_command}) + ')).output)'
+                item = {'id': 'ctc_control', 'type': 'custom_tool_call', 'call_id': 'call_control',
+                        'name': 'exec', 'input': code}
+            else:
+                assert 'exec_command' in names, names
+                item = {'id': 'fc_control', 'type': 'function_call', 'call_id': 'call_control',
+                    'name': 'exec_command', 'arguments': json.dumps({'cmd': self.tool_command, 'yield_time_ms': 10000})}
         else:
             item = {'id': 'msg_continued', 'type': 'message', 'role': 'assistant', 'status': 'completed',
                 'content': [{'type': 'output_text', 'text': 'CONTINUED_OK', 'annotations': []}]}
