@@ -48,7 +48,10 @@ def test_manager_credential_context_requires_verified_room_and_sender():
     discover_topics(bridge, {"rooms":{"join":{"!l1":state(direct),"!topic":state(topic),"!fake":state(direct,user)}}})
     for room in ["!primary","!l1","!topic"]:
         event = {"room_id":room,"sender":user}
-        assert "secure input" in manager_context(bridge,event,True)
+        context = manager_context(bridge, event, True)
+        assert "secure input" in context
+        assert "--runtime codex --subscription chatgpt" in context
+        assert "default and manager are reserved" in context
         assert not manager_context(bridge,event,False)
     assert not manager_context(bridge,{"room_id":"!fake","sender":user},True)
     assert not manager_context(bridge,{"room_id":"!topic","sender":"@other:test"},True)

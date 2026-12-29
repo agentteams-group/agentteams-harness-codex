@@ -29,9 +29,14 @@ def manager_context(bridge, event, direct):
     if (room != member.get("personalRoomId")
             and not ((getattr(bridge, "topic_owners", None) or {}).get(room) == event["sender"])):
         return ""
+    # Resumed native threads can retain pre-upgrade create commands. Keep the
+    # current CLI contract in the verified per-turn context as well.
     return ("Verified private Manager conversation. This room supports secure input even when it differs "
             "from personalRoomId. For credential setup, follow gateway-management here using the Matrix "
-            "sender above as recipient. The Controller verifies admin/L1 permission. Do not redirect to another DM.\n")
+            "sender above as recipient. The Controller verifies admin/L1 permission. Do not redirect to another DM.\n"
+            "For Worker creation, use separate --runtime and --subscription flags even if earlier "
+            "instructions combined them. For Codex with ChatGPT use --runtime codex --subscription chatgpt. "
+            "Choose an unused Worker name. Both default and manager are reserved.\n")
 
 
 def discover_topics(bridge, payload):
