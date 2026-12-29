@@ -9,9 +9,22 @@ from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlsplit
 
 from .subscription import member_runtime
-from .config import _role
-from .native_input import rollout_digest, rollout_path
+from .config import _role, responses_gateway
+from .native_input import rollout_digest, rollout_metadata, rollout_path
 from .tool_progress import run_id
+
+
+def compatible_room_thread(home, thread_id, config):
+    # The gateway and ChatGPT share a journal, but not a native provider or
+    # necessarily a home directory. Never resume the other provider's thread.
+    match = rollout_metadata(home, thread_id)
+    if match:
+        provider = match[1].get("model_provider")
+        if provider in ("agentteams", "openai"):
+            current = "agentteams" if responses_gateway(config) else "openai"
+            if provider != current:
+                return None
+    return thread_id
 
 
 def usage(path):
@@ -107,7 +120,7 @@ class ChatContext:
             return active["thread_id"]
         data = bridge.journal.data
         if not bridge.managed:
-            return data["rooms"].get(room)
+            return compatible_room_thread(bridge.home, data["rooms"].get(room), bridge.config)
         binding = data.get("room_threads", {}).get(room)
         if not binding or binding["owner"] != bridge.user_id:
             return None
