@@ -6,6 +6,11 @@ fi
 if [ "${AGENTTEAMS_LOG_CAPTURED:-}" != "1" ]; then
     exec python3 "${AGENTTEAMS_LOG_LIB_DIR:-/opt/agentteams/scripts/lib}/runtime_supervisor.py" --runtime "$runtime" -- bash "$0" "$@"
 fi
+# The supervisor starts a boot in its own log directory. The isolated member
+# has a separate status file which may still belong to a previous boot.
+if [[ "$runtime" == codex-chatgpt && "$EUID" == 10302 ]]; then
+    python3 -P -c 'from runtime_observability import event; event("startup.begin", stage="bootstrap")'
+fi
 python3 "${AGENTTEAMS_LOG_LIB_DIR:-/opt/agentteams/scripts/lib}/runtime_observability.py" bootstrap
 
 set -euo pipefail
