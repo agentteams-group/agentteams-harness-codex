@@ -42,6 +42,14 @@ class ConfigTests(unittest.TestCase):
             },
         }
 
+    def test_worker_loads_only_execution_and_artifacts(self):
+        self.plugin = Path(os.environ["AT_SOURCE"]).resolve() / "plugins/teamharness"
+        _, instructions, _ = self.prepare()
+        self.assertIn("## Execute as Worker", instructions)
+        self.assertIn("## Read artifacts", instructions)
+        for heading in ("## Manager intake", "## Plan as Leader", "## Review as Leader"):
+            self.assertNotIn(heading, instructions)
+
     def prepare(self, task_scope=None):
         with patch.dict(os.environ, {}, clear=True):
             model, instructions = prepare(

@@ -234,6 +234,9 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
     task_contract = plugin / "skills/team/task-management/SKILL.md"
     if task_contract.is_file():
         contract = task_contract.read_text()
+        if role in {"worker", "standalone", "remote-member"}:
+            from .task_protocol import common
+            contract = common(plugin, "task_cli").worker_instructions(contract)
         context.append(contract.partition("## Plan as Leader")[0] if role == "manager" else contract)
     if desired.get("promptSource") != "workspace-v1":
         inline = dict(desired.get("inlineConfig", {}))
