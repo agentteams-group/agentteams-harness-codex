@@ -48,6 +48,24 @@ class ContextTests(unittest.TestCase):
             "total_token_usage": {"total_tokens": 900000},
             "last_token_usage": {"total_tokens": value}, "model_context_window": 4096}})
 
+    def test_switch_isolates_native_thread_without_mutating_history(self):
+        for previous in ("agentteams", "openai"):
+            self.path.write_text("")
+            self.write("session_meta", {"id": self.thread, "model_provider": previous,
+                                        "cwd": "/root/previous/workspace"})
+            self.count(342)
+            for current in ("agentteams", "openai"):
+                with self.subTest(previous=previous, current=current), patch(
+                        "agentteams_codex.chat_context.responses_gateway",
+                        return_value="https://gateway.test/v1" if current == "agentteams" else None):
+                    if previous == current:
+                        self.assertEqual(self.context._thread(ROOM), self.thread)
+                    else:
+                        self.assertIsNone(self.context._thread(ROOM))
+                        self.assertEqual(self.context.request(ROOM, "get"), {"status": "unavailable"})
+                    self.assertEqual(self.bridge.journal.data["rooms"][ROOM], self.thread)
+                    self.assertTrue(self.path.exists())
+
     def test_latest_usage_skips_large_images_partial_and_precompact_counts(self):
         self.write("response_item", {"text": "X" * 500000})
         self.assertEqual(self.context.request(ROOM, "get"),

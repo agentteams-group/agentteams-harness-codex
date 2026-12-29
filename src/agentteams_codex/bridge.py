@@ -29,7 +29,7 @@ from http.server import ThreadingHTTPServer
 import yaml
 
 from .agent_tools import AgentTools
-from .chat_context import ChatContext, context_handler
+from .chat_context import ChatContext, compatible_room_thread, context_handler
 from .client import Client, CodexError, RequestRejected, collect_answer, completed_answer, final_answer
 from .native_input import completed_commands, rollout_digest, checkpoint_rows_present, saved_message
 from .input_barrier import InputBarrier, ENV as BARRIER_ENV
@@ -1275,6 +1275,17 @@ class Bridge:
                     thread_id=thread_id, turn_id=turn_id, kind=kind)
         return text
 
+    def turn_thread(self, session, event, record, config):
+        if event.get("message_execution"):
+            return event["thread_id"]
+        if event.get("recovery"):
+            return event["recovery"].get("thread_id")
+        thread_id = self.journal.data["rooms"].get(session)
+        # An uncertain dispatch must still be reconciled on its original thread.
+        if record.get("thread_id"):
+            return record["thread_id"]
+        return compatible_room_thread(self.home, thread_id, config)
+
     def run_turn(self, event, record):
         trace_event("turn.begin", room_id=event["room_id"], event_id=event["event_id"])
         # Queued messages can start before the next periodic snapshot poll.
@@ -1349,11 +1360,7 @@ class Bridge:
                             ADMISSION_COMMAND_ENV: json.dumps([sys.executable, '-m', 'agentteams_codex.admission']),
                             'TMPDIR': str(scratch)})
         session = event.get("coordination_session") or turn_slot(event)
-        thread_id = self.journal.data["rooms"].get(session)
-        if event.get("recovery"):
-            thread_id = event["recovery"].get("thread_id")
-        if event.get("message_execution"):
-            thread_id = event["thread_id"]
+        thread_id = self.turn_thread(session, event, record, config)
         task_identity = event.get("recovery")
         automatic_agent_reply = (not task_identity and not event.get("coordination_session")
                                  and event.get("auto_source_mention") is True and event["sender"] in self.agent_ids)

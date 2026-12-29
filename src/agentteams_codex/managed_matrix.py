@@ -26,7 +26,8 @@ from worker_sessions import WorkerSessions
 from worker_matrix_state import WorkerMatrix, dispatch_input, matrix_event_key
 
 from .admission import NativeAdmissionBlocked
-from .native_input import commit_source, rollout_digest, rollout_path
+from .chat_context import compatible_provider, compatible_room_thread
+from .native_input import commit_source, rollout_digest, rollout_metadata
 from .task_protocol import InactiveTaskPhase, common
 
 
@@ -390,7 +391,7 @@ class ManagedMatrix:
                 return None
         thread = previous.get("thread_id")
         if binding["digest"] and rollout_digest(self.bridge.home, thread) == binding["digest"]:
-            return thread
+            return compatible_room_thread(self.bridge.home, thread, self.bridge.config)
 
     def remember_room_thread(self, record):
         event = record["event"]
@@ -411,11 +412,10 @@ class ManagedMatrix:
             if not work or event["room_id"] != room or event["sender"] != self.bridge.user_id:
                 continue
             thread = record.get("thread_id")
-            path = rollout_path(self.bridge.home, thread)
-            if not path:
+            match = rollout_metadata(self.bridge.home, thread)
+            if not match or not compatible_provider(match[1], self.bridge.config):
                 return None
-            with path.open("rb") as stream:
-                cwd = Path(json.loads(stream.readline())["payload"]["cwd"])
+            cwd = Path(match[1]["cwd"])
             if cwd.is_dir() and any(p.name == work["task_id"] and p.parent.name == "tasks"
                                     for p in (cwd, *cwd.parents)):
                 return thread, cwd
