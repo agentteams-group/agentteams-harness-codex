@@ -302,6 +302,9 @@ class InteractionTests(unittest.TestCase):
             self.assertFalse(restored.journal.data["question_receipts"])
             args = restored.matrix.send_content.call_args.args
             self.assertEqual(args[0], "!room:test")
+            self.assertEqual(args[1]["msgtype"], "m.notice")
+            self.assertTrue(args[1]["org.agentteams.progress_only"])
+            self.assertEqual(args[1]["org.agentteams.run"]["run_id"], "codex:message:!room:test:$turn")
             self.assertEqual(args[1]["org.agentteams.run"]["blocks"][0]["status"], "answered")
             self.assertEqual(args[2], bridge.matrix.send_content.call_args.args[2])
 

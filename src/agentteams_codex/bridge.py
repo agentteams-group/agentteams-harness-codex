@@ -852,8 +852,9 @@ class Bridge:
 
     def question_receipt(self, event, request, status):
         content = {
-            "msgtype": "m.text", "body": f"Question {status}",
-            "org.agentteams.run": {"version": "1", "blocks": [{
+            "msgtype": "m.notice", "body": f"Question {status}",
+            "org.agentteams.progress_only": True,
+            "org.agentteams.run": {"version": "1", "run_id": run_id(event), "blocks": [{
                 "type": "confirmation", "tool_name": "ask_human",
                 "confirmation_id": request["_confirmation_id"], "status": status,
             }]},
