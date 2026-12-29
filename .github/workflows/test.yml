@@ -91,6 +91,9 @@ jobs:
           docker run --rm "${opts[@]}" \
             --entrypoint /opt/venv/bin/python3 -v "${{ github.workspace }}/harness/tests:/tests:ro" \
             codex-harness-test /tests/native_tool_smoke.py allow workspace-write
+          docker run --rm "${opts[@]}" \
+            --user 10302:10302 --entrypoint /opt/venv/bin/python3 -v "${{ github.workspace }}/harness/tests:/tests:ro" \
+            codex-harness-test /tests/native_code_mode_smoke.py
       - name: Verify native stop and supplement against App Server
         run: make -C harness direct-control-smoke IMAGE=codex-harness-test VERSION=latest
       - name: Verify native Trace correlation and content capture
