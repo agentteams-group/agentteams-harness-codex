@@ -104,8 +104,11 @@ def check(config):
 
 def readiness():
     status=json.loads((Path(os.getenv("AGENTTEAMS_LOG_DIR","/var/log/agentteams/manager"))/"status.json").read_text())
-    ready=status.get("boot_id")==os.getenv("AGENTTEAMS_BOOT_ID") and status.get("state")=="ready"
-    return {"version":1,"status":"ready" if ready else "starting","evidence":status.get("evidence","native_status")}
+    boot = os.getenv("AGENTTEAMS_BOOT_ID")
+    ready = bool(boot and status.get("boot_id") == boot and status.get("state") == "ready")
+    evidence = status.get("evidence", "native_status")
+    return {"version": 1, "status": "ready" if ready else "starting", "evidence": evidence,
+            "matrix_verified": ready and evidence == "matrix_sync"}
 
 
 def main():
@@ -121,6 +124,13 @@ def main():
         return
     if args.readiness:
         try:
+            # account.py isolates the subscription member from the supervisor.
+            # Read member-owned state only after dropping root privileges.
+            if os.getenv("AGENTTEAMS_CODEX_SUBSCRIPTION") == "1" and os.geteuid() == 0:
+                os.setgroups([])
+                os.setgid(10302)
+                os.setuid(10302)
+                os.environ["AGENTTEAMS_LOG_DIR"] = "/home/member/.runtime-logs"
             result=readiness()
         except (OSError,ValueError,TypeError,AttributeError,subprocess.SubprocessError):
             result={"version":1,"status":"starting","evidence":"native_probe_pending"}

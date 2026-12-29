@@ -141,6 +141,34 @@ class ManagedTests(unittest.TestCase):
                           for event in events], [(event_id, sender, "reply independently", key)])
         managed.matrix.message_claim.assert_not_called()
 
+    def test_connection_switch_ignores_worker_room_and_task_fallback_after_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            managed = ManagedMatrix.__new__(ManagedMatrix)
+            root = Path(tmp)
+            bridge = managed.bridge = Mock(home=root, user_id="@dev:hs", journal=Journal(root / "journal"))
+            bridge.config = {"desired": {"model": {"gatewayUrl": "https://gateway.test"}}}
+            cwd = root / "tasks" / "task-1"
+            cwd.mkdir(parents=True)
+            thread = "445a4b30-92ca-4fd8-91e4-000000000001"
+            path = root / "sessions" / ("rollout-test-" + thread + ".jsonl")
+            path.parent.mkdir()
+            event = {"event_id": "$one", "room_id": "!room:hs", "sender": bridge.user_id,
+                     "recovery": {"task_id": "task-1"}}
+            record = {"event": event, "status": "completed", "thread_id": thread}
+            bridge.journal.data["events"]["$one"] = record
+            for provider in ("agentteams", "openai"):
+                path.write_text(json.dumps({"type": "session_meta", "payload": {
+                    "id": thread, "model_provider": provider, "cwd": str(cwd)}}) + "\n")
+                managed.remember_room_thread(record)
+                bridge.journal.save()
+                bridge.journal = Journal(bridge.journal.path)
+                for subscription in ("0", "1"):
+                    with patch.dict(os.environ, AGENTTEAMS_CODEX_SUBSCRIPTION=subscription,
+                                    CODEX_AUTH_MODE="gateway"):
+                        same = (provider == "openai") == (subscription == "1")
+                        self.assertEqual(managed.room_thread({"room_id": "!room:hs"}), thread if same else None)
+                        self.assertEqual(managed.task_room_session("!room:hs"), (thread, cwd) if same else None)
+
     def test_room_thread_continues_chat_and_task_phases_only_for_the_same_agent(self):
         with tempfile.TemporaryDirectory() as tmp:
             managed = ManagedMatrix.__new__(ManagedMatrix)

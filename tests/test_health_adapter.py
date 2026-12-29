@@ -104,6 +104,23 @@ class HealthContractTests(unittest.TestCase):
         self.assertEqual(result['status'],'ready')
         self.assertEqual(self.server.requests,[])
 
+    def test_subscription_supervisor_checks_member_sync_for_current_boot(self):
+        output = io.StringIO()
+        with patch.dict(os.environ, AGENTTEAMS_CODEX_SUBSCRIPTION="1", AGENTTEAMS_BOOT_ID="current"), \
+                patch.object(os, "geteuid", return_value=0), patch.object(os, "setgroups") as groups, \
+                patch.object(os, "setgid") as gid, patch.object(os, "setuid") as uid, \
+                patch.object(Path, "read_text", autospec=True) as read, \
+                patch("sys.argv", ["health", "--readiness"]), contextlib.redirect_stdout(output):
+            read.return_value = json.dumps({"boot_id":"current","state":"ready","evidence":"matrix_sync"})
+            adapter.main()
+            groups.assert_called_once_with([])
+            gid.assert_called_once_with(10302)
+            uid.assert_called_once_with(10302)
+            read.assert_called_once_with(Path("/home/member/.runtime-logs/status.json"))
+            self.assertTrue(json.loads(output.getvalue())["matrix_verified"])
+            os.environ["AGENTTEAMS_BOOT_ID"] = "next"
+            self.assertFalse(adapter.readiness()["matrix_verified"])
+
     def test_missing_configuration_is_unknown(self):
         (self.home/'runtime/runtime.yaml').unlink();self.native.unlink()
         output=io.StringIO()

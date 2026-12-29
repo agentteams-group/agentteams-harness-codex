@@ -7,7 +7,7 @@ import uuid
 from task_recovery import RecoveryConflict, RecoveryUnavailable
 
 
-def rollout_path(home, thread_id):
+def rollout_metadata(home, thread_id):
     """Resolve an actual Codex rollout with its native session identity."""
     if not thread_id:
         return None
@@ -23,10 +23,15 @@ def rollout_path(home, thread_id):
         with files[0].open("rb") as rollout:
             meta = json.loads(rollout.readline())
         if meta.get("type") == "session_meta" and meta.get("payload", {}).get("id") == thread_id:
-            return files[0]
+            return files[0], meta["payload"]
     except (OSError, ValueError):
         pass
     return None
+
+
+def rollout_path(home, thread_id):
+    match = rollout_metadata(home, thread_id)
+    return match[0] if match else None
 
 
 def completed_commands(home, thread_id, team, task_id, checkpoint):

@@ -34,6 +34,24 @@ from agentteams_codex.client import CodexError, RequestRejected
 
 
 class StateTests(unittest.TestCase):
+    def test_manager_switch_starts_fresh_only_for_new_room_input(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"AGENTTEAMS_CODEX_SUBSCRIPTION": "1"}):
+            bridge = Bridge.__new__(Bridge)
+            bridge.home = Path(tmp)
+            bridge.journal = Journal(bridge.home / "journal.json")
+            thread = "c8c3cffb-faa7-43b9-88fb-a9cc1bbd0bb3"
+            room = "!admin:test"
+            bridge.journal.data["rooms"][room] = thread
+            path = bridge.home / "sessions" / f"rollout-test-{thread}.jsonl"
+            path.parent.mkdir()
+            path.write_text(json.dumps({"type": "session_meta", "payload": {
+                "id": thread, "model_provider": "agentteams"}}) + "\n")
+            self.assertIsNone(bridge.turn_thread(room, {}, {}, {}))
+            self.assertEqual(bridge.turn_thread(room, {}, {"thread_id": thread}, {}), thread)
+            self.assertEqual(bridge.turn_thread(room, {"recovery": {"thread_id": "task"}}, {}, {}), "task")
+            event = {"message_execution": {"generation": 1}, "thread_id": "managed"}
+            self.assertEqual(bridge.turn_thread(room, event, {}, {}), "managed")
+
     def test_task_shutdown_ends_the_old_control_scope_without_failure(self):
         for state, stopping, expected in [
                 (None, True, "stopped"), (None, False, "failed"), ("failed", True, "failed"),
