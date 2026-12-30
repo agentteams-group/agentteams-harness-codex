@@ -1,5 +1,6 @@
 """Fence native Codex tool execution for a claimed ordinary Matrix message."""
 import json
+import re
 import os
 from .subscription import member_runtime
 import sys
@@ -70,7 +71,64 @@ def check_phase_tool(context, hook):
         raise PhaseToolDenied("This phase permits only mcp__teamharness__task. Use get or files_read to inspect evidence.")
 
 
-def begin_scoped_tool(path, request, call, delegated):
+def patch_digest(command):
+    """Recognize only a single shell heredoc that Codex can lift into a patch."""
+    if not isinstance(command, str):
+        return None
+    first, _, body = command.strip().partition("\n")
+    header = re.fullmatch(r"""(?:cd\s+(?:[\w./-]+|'[^']+'|"[\w ./-]+")\s*&&\s*)?apply_patch\s*<<\s*(['"]?)(\w+)\1""", first)
+    patch, _, end = body.rpartition("\n")
+    if (not header or end != header[2] or header[2] in patch.splitlines()
+            or not patch.startswith("*** Begin Patch\n") or not patch.endswith("*** End Patch")):
+        return None
+    return Recovery.digest(patch)
+
+
+def nested_patch(path, request, hook):
+    """Codex 0.180 emits Bash pre, patch pre, patch post, with no Bash post."""
+    from .admission import locked, load, write
+    from task_recovery_rpc import execute
+
+    with locked(path):
+        frame = load(path)
+        recovery = frame.get("recovery") or {}
+        pending = frame.get("native_tool") or {}
+        child = hook["tool_use_id"]
+        parent = hook["parent_tool_use_id"]
+        if (frame.get("complete") or recovery.get("identity") != request["identity"]
+                or pending.get("identity") != request["identity"]
+                or not child or not parent or child == parent
+                or not pending.get("patch_digest") or hook.get("tool_target_is_remote") is not False
+                or pending["patch_digest"] != Recovery.digest(hook["tool_input"]["command"].strip())
+                or not hook.get("turn_id") or pending.get("turn_id") != hook["turn_id"]):
+            raise RecoveryConflict("Nested patch has no matching shell admission")
+        task = recovery["kind"] == "task"
+        current = execute({**request, "action": "current" if task else "matrix.message.owned"})
+        execution = (current["task"] if task else current)["execution"]
+        op = (execution.get("checkpoint") or {}).get("operation") or {}
+        calls = json.loads(op.get("evidence") or "[]")
+        if (op.get("state") != "started" or op["id"] != pending["operation"]
+                or len(calls) != 1 or calls[0]["name"] != "Bash" or calls[0]["id"] != parent
+                or calls[0]["arguments_sha256"] != pending["shell_digest"]):
+            raise RecoveryConflict("Nested patch does not own the pending shell")
+        if hook["hook_event_name"] == "PreToolUse":
+            if "patch_child" in pending:
+                raise RecoveryConflict("Repeated nested patch")
+            pending["patch_child"] = child
+            write(path, frame)
+            return
+        response = hook.get("tool_response")
+        status = re.match(r"Exit code: (-?\d+)\b", response) if isinstance(response, str) else None
+        if pending.get("patch_child") != child or not status:
+            raise RecoveryConflict("Missing or mismatched nested patch result")
+        receipt = {"id": parent, "content": hook["tool_response"]}
+        if int(status[1]) != 0:
+            receipt["status"] = "error"
+        execute({**request, "action": "finish_tools" if task else "matrix.message.finish_tools",
+                 "operation_id": op["id"], "results": [receipt]})
+
+
+def begin_scoped_tool(path, request, call, delegated, turn_id=None):
     """Let the currently running tool settle before admitting the next hook."""
     from task_recovery_rpc import execute
     from .admission import admit, locked, write
@@ -115,6 +173,11 @@ def begin_scoped_tool(path, request, call, delegated):
                         sys.exit(2)
                     admitted = execute({**request, "calls": [call]})
                     frame["native_tool"] = {"identity": request["identity"], "operation": admitted}
+                    if call["name"] == "Bash" and turn_id:
+                        digest = patch_digest(call["arguments"].get("command"))
+                        if digest:
+                            frame["native_tool"].update(turn_id=turn_id, patch_digest=digest,
+                                                        shell_digest=Recovery.digest(call["arguments"]))
                     write(path, frame)
                 return
         time.sleep(min(delay, max(0, deadline - time.monotonic())))
@@ -174,6 +237,8 @@ def scoped_tool(frame, hook, path=None):
             return
         raise RecoveryConflict('Native tool requires a durable execution admission')
     request = {'identity': recovery['identity'], 'runtime': member_runtime(), 'device_delivery': True}
+    if path is not None and hook['tool_name'] == 'apply_patch' and hook.get('parent_tool_use_id'):
+        return nested_patch(path, request, hook)
     prefix = '' if recovery['kind'] == 'task' else 'matrix.message.'
     if before:
         call = {'id': hook['tool_use_id'], 'name': hook['tool_name'], 'arguments': hook['tool_input']}
@@ -181,7 +246,7 @@ def scoped_tool(frame, hook, path=None):
             call['pre_effect_error_codes'] = ['MCP_NOT_DISPATCHED']
         request['action'] = prefix + 'begin_tools'
         if path is not None:
-            begin_scoped_tool(path, request, call, delegated)
+            begin_scoped_tool(path, request, call, delegated, hook.get('turn_id'))
         elif not delegated:
             execute({**request, 'calls': [call]})
         return

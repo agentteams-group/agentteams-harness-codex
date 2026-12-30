@@ -155,7 +155,7 @@ class Model(BaseHTTPRequestHandler):
 
 
 def main(mode):
-    assert mode in {"async", "failure", "handler-error", "overlap", "mcp-invalid", "mcp-http", "mcp-disconnect", "mcp-business"}
+    assert mode in {"shell-patch", "async", "failure", "handler-error", "overlap", "mcp-invalid", "mcp-http", "mcp-disconnect", "mcp-business"}
     with tempfile.TemporaryDirectory(prefix="native-returns-") as directory, ExitStack() as stack:
         root = Path(directory)
         home, work = root / ".codex", root / "workspace"
@@ -166,6 +166,9 @@ def main(mode):
                          if mode == "async" else "python3 -c 'import sys; print(\"KNOWN_FAILURE\"); sys.exit(7)'")
         if mode == "overlap":
             Model.tool_command = "sleep 0.6; printf FIRST_OK"
+        if mode == "shell-patch":
+            Model.tool_command = (f"cd {work} && apply_patch <<'PATCH'\n*** Begin Patch\n"
+                                  "*** Add File: note.md\n+confirmed\n*** End Patch\nPATCH")
         model, controller = [stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), handler))
                              for handler in (Model, Controller)]
         mcp = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), MCP)) if mode.startswith("mcp-") else None
@@ -223,7 +226,11 @@ def main(mode):
                    for i in range(0, len(Controller.commits), 2)), Controller.commits
         actual_outputs = json.dumps([item.get("output") for item in Model.requests[-1]["input"]
                                     if item.get("type") == "function_call_output"])
-        if mode == "async":
+        if mode == "shell-patch":
+            assert (work / "note.md").read_text().strip() == "confirmed"
+            assert Controller.commits == ["started", "verified"], Controller.commits
+            assert "note.md" in actual_outputs, actual_outputs
+        elif mode == "async":
             assert any("write_stdin" in json.dumps(request["input"]) for request in Model.requests), [
                 item for request in Model.requests for item in request["input"]
                 if item.get("type") in {"function_call", "function_call_output"}]
