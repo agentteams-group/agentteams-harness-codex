@@ -199,3 +199,46 @@ class AdmissionTests(unittest.TestCase):
                 patch.object(admission, 'admit'):
             with self.assertRaisesRegex(RecoveryConflict, 'durable execution admission'):
                 tool_hook.scoped_tool({**frame(), 'recovery': None}, hook(name='Bash'))
+
+    def test_nested_patch_is_bound_to_one_pending_shell_and_one_return(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'scope.json'
+            state = frame()
+            admission.write(path, state)
+            identity = state['recovery']['identity']
+            body = '*** Begin Patch\n*** Add File: demo\n+ok\n*** End Patch'
+            args = {'command': "cd /work && apply_patch <<'PATCH'\n" + body + "\nPATCH"}
+            parent = dict(id='parent', name='Bash', arguments=args)
+            child = dict(tool_use_id='nested', parent_tool_use_id='parent', turn_id='t',
+                         tool_name='apply_patch', tool_input={'command': body},
+                         tool_target_is_remote=False, hook_event_name='PreToolUse')
+            request = dict(identity=identity, action='begin_tools')
+            evidence = dict(id='parent', name='Bash', arguments_sha256=tool_hook.Recovery.digest(args))
+            operation = dict(state='started', id='op', evidence=json.dumps([evidence]))
+            finishes = []
+            def rpc(payload):
+                if payload['action'] == 'begin_tools':
+                    return 'op'
+                if payload['action'] == 'current':
+                    return {'task': {'execution': {'checkpoint': {'operation': operation}}}}
+                self.assertEqual(payload['action'], 'finish_tools')
+                finishes.append(payload)
+                operation['state'] = 'verified'
+
+            with patch.object(admission, 'admit'), patch('task_recovery_rpc.execute', side_effect=rpc):
+                tool_hook.begin_scoped_tool(path, request, parent, False, 't')
+                post = dict(child, hook_event_name='PostToolUse', tool_response='Exit code: 0\nOK')
+                for invalid in [post, dict(child, turn_id='other'), dict(child, parent_tool_use_id='other'),
+                                dict(child, tool_input={'command': body+'!'}), dict(child, tool_target_is_remote=True)]:
+                    with self.assertRaises(RecoveryConflict):
+                        tool_hook.nested_patch(path, request, invalid)
+                tool_hook.nested_patch(path, request, child)
+                for invalid in [child, dict(post, tool_use_id='other'), dict(post, tool_response='')]:
+                    with self.assertRaises(RecoveryConflict):
+                        tool_hook.nested_patch(path, request, invalid)
+                self.assertEqual(finishes, [])
+                tool_hook.nested_patch(path, request, post)
+                self.assertEqual(finishes[0]['results'], [{'id': 'parent', 'content': post['tool_response']}])
+                with self.assertRaises(RecoveryConflict):
+                    tool_hook.nested_patch(path, request, post)
+                self.assertEqual(len(finishes), 1)
