@@ -1,14 +1,11 @@
 #!/bin/bash
 runtime=codex
-if [[ "${AGENTTEAMS_CODEX_SUBSCRIPTION:-}" == 1 ]]; then
-    runtime=codex-chatgpt
-fi
 if [ "${AGENTTEAMS_LOG_CAPTURED:-}" != "1" ]; then
     exec python3 "${AGENTTEAMS_LOG_LIB_DIR:-/opt/agentteams/scripts/lib}/runtime_supervisor.py" --runtime "$runtime" -- bash "$0" "$@"
 fi
 # The supervisor starts a boot in its own log directory. The isolated member
 # has a separate status file which may still belong to a previous boot.
-if [[ "$runtime" == codex-chatgpt && "$EUID" == 10302 ]]; then
+if [[ "${AGENTTEAMS_CODEX_SUBSCRIPTION:-}" == 1 && "$EUID" == 10302 ]]; then
     python3 -P -c 'from runtime_observability import event; event("startup.begin", stage="bootstrap")'
 fi
 python3 "${AGENTTEAMS_LOG_LIB_DIR:-/opt/agentteams/scripts/lib}/runtime_observability.py" bootstrap
@@ -61,7 +58,7 @@ for attempt in $(seq 1 12); do
 done
 # An explicit developer-account mount is separate from object-storage state.
 # Your auth.json is never included in a session snapshot.
-if [ "$runtime" = codex ] && [ "${CODEX_AUTH_MODE:-gateway}" = chatgpt ] && { [ -z "${AGENTTEAMS_CONTROLLER_URL:-}" ] || [ "${AGENTTEAMS_AGENT_ROLE:-worker}" = manager ]; }; then
+if [ "${AGENTTEAMS_CODEX_SUBSCRIPTION:-}" != 1 ] && [ "${CODEX_AUTH_MODE:-gateway}" = chatgpt ] && { [ -z "${AGENTTEAMS_CONTROLLER_URL:-}" ] || [ "${AGENTTEAMS_AGENT_ROLE:-worker}" = manager ]; }; then
     cp "${CODEX_AUTH_FILE:?CODEX_AUTH_FILE is required in chatgpt mode}" "${CODEX_HOME}/auth.json"
     chmod 600 "${CODEX_HOME}/auth.json"
 fi

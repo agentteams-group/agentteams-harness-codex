@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, ExitStack, nullcontext
 from importlib.util import find_spec
 import os
-from .subscription import member_runtime
+from .subscription import uses_chatgpt, member_runtime
 import re
 from pathlib import Path
 import queue
@@ -1236,7 +1236,7 @@ class Bridge:
                 channel = barrier or stack.enter_context(InputBarrier())
                 args = stack.enter_context(self.agent_tools.bind(
                     scope, channel, tool_config or self.config,
-                    env.get("AGENTTEAMS_MCP_CONSUMER", "") if member_runtime() == "codex-chatgpt"
+                    env.get("AGENTTEAMS_MCP_CONSUMER", "") if uses_chatgpt()
                     else env["CODEX_GATEWAY_KEY"], tool_context))
                 options["config_args"] = [*options.get("config_args", ()), *args]
             elif tool_context:
@@ -1248,7 +1248,7 @@ class Bridge:
                 if gateway := responses_gateway(tool_config):
                     options["config_args"] = [*options.get("config_args", ()), "-c",
                                               f"model_providers.agentteams.base_url={json.dumps(gateway)}"]
-            if member_runtime() == "codex-chatgpt":
+            if uses_chatgpt():
                 options["native_effort"] = (tool_config or self.config).get("desired", {}).get("nativeEffort")
             # App Servers sharing a new CODEX_HOME cannot migrate SQLite concurrently.
             # Release as soon as initialize returns, before opening a model thread.
@@ -1338,7 +1338,7 @@ class Bridge:
         environment = {
             **os.environ,
             "CODEX_APPROVAL_POLICY": native_approval_policy(config),
-            "CODEX_GATEWAY_KEY": ("" if member_runtime() == "codex-chatgpt" else
+            "CODEX_GATEWAY_KEY": ("" if uses_chatgpt() else
                                   config["desired"]["model"]["gatewayKey"] if managed_worker()
                                   else os.getenv("CODEX_GATEWAY_KEY") or credential),
         }
@@ -2134,7 +2134,7 @@ class Bridge:
         with self.config_lock:
             model, instructions = prepare(config, self.home, self.workspace, self.plugin, agent_tools=bool(self.agent_tools))
         environment = {**os.environ, "CODEX_APPROVAL_POLICY": native_approval_policy(config),
-                       "CODEX_GATEWAY_KEY": "" if member_runtime() == "codex-chatgpt" else config["desired"]["model"]["gatewayKey"]}
+                       "CODEX_GATEWAY_KEY": "" if uses_chatgpt() else config["desired"]["model"]["gatewayKey"]}
         context = {"role": _role(config), "sourceEvent": event["event_id"], "sourceRoom": room, "sources": []}
         with self.native_client(self.workspace, environment, tool_context=context, tool_config=config) as client:
             actual = client.open_thread(thread, self.workspace, model, instructions)
@@ -2277,6 +2277,11 @@ class Bridge:
             **({"progress_only": True} if event.get("coordination_session") else {}),
         )
         if getattr(self, "manager_receipts", None) and message_id and not record.get("error") and not record.get("stopped"):
+            from .login_receipts import watch_card
+            with self.journal.lock:
+                watch_card(record, message_id)
+                if "login_watch" in record:
+                    self.journal.save()
             self.manager_receipts.enqueue(event["room_id"], event_id, "completed")
         record["status"] = "completed"
         trace_event("message.sent", room_id=event["room_id"], event_id=event_id, reply_event_id=message_id)
@@ -2419,6 +2424,9 @@ class Bridge:
         if self.managed or self.manager_receipts:
             while not self.stop.is_set() and not self.scan_ready.wait(0.5):
                 continue
+        if self.manager_receipts:
+            from .login_receipts import monitor_logins
+            threading.Thread(target=monitor_logins, args=(self,), daemon=True).start()
         next_discovery = time.monotonic() + 5
         # Keep the shared Matrix consumer and the Worker start identity.
         running = self.running = {}
