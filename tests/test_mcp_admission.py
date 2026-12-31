@@ -41,9 +41,9 @@ class McpAdmissionTest(unittest.TestCase):
         self.assertEqual(action, "finish_tools")
         self.active = None
 
-    def hook(self, response=None, name="mcp__arbitrary_service__record"):
+    def hook(self, response=None, name="mcp__arbitrary_service__record", call_id="call"):
         event = {"hook_event_name": "PreToolUse" if response is None else "PostToolUse",
-                 "tool_name": name, "tool_use_id": "call", "tool_input": {"x": 1}, "tool_response": response}
+                 "tool_name": name, "tool_use_id": call_id, "tool_input": {"x": 1}, "tool_response": response}
         tool_hook.scoped_tool(admission.load(), event, self.path)
 
     def invoke(self, mode, value=1, call_id="call"):
@@ -51,6 +51,30 @@ class McpAdmissionTest(unittest.TestCase):
         with patch.object(sys, "stdin", io.StringIO(json.dumps(request))), patch.object(sys, "stdout", io.StringIO()) as out:
             admission.main()
             self.assertTrue(json.loads(out.getvalue())["ok"])
+
+    def test_parallel_approved_calls_wait_for_first_post_hook(self):
+        self.hook()
+        self.hook(call_id="second")
+        self.invoke("mcp_dispatch")
+        with patch.object(tool_hook.time, "sleep", side_effect=lambda _: self.hook({"content": []})):
+            self.invoke("mcp_dispatch", call_id="second")
+        self.assertEqual(json.loads(self.active["evidence"])[0]["id"], "second")
+        self.hook({"content": []}, call_id="second")
+        self.assertEqual(self.calls.count("begin_tools"), 2)
+        self.assertEqual(self.calls.count("finish_tools"), 2)
+
+    def test_parallel_wait_cannot_replace_an_unconfirmed_operation(self):
+        self.hook()
+        self.hook(call_id="second")
+        self.invoke("mcp_dispatch")
+        elapsed = []
+        with patch.object(tool_hook.time, "sleep", side_effect=elapsed.append), \
+                patch.object(tool_hook.time, "monotonic", side_effect=lambda: sum(elapsed)):
+            with self.assertRaises(RecoveryConflict):
+                self.invoke("mcp_dispatch", call_id="second")
+        self.assertEqual(sum(elapsed), 20)
+        self.assertEqual(self.calls.count("begin_tools"), 1)
+        self.assertNotIn("finish_tools", self.calls)
 
     def test_guardian_can_review_before_dispatch_and_cannot_repeat_it(self):
         self.hook()
@@ -80,7 +104,7 @@ class McpAdmissionTest(unittest.TestCase):
         self.hook()
         self.invoke("mcp_dispatch")
         self.hook({"isError": True, "_meta": {"agentteams.mcpOutcome": "unconfirmed"}})
-        with self.assertRaises(RecoveryConflict):
+        with patch('time.sleep', side_effect=AssertionError('already returned')), self.assertRaises(RecoveryConflict):
             self.invoke("guard")
         self.assertNotIn("finish_tools", self.calls)
 
