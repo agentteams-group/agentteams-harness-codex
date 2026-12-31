@@ -187,12 +187,29 @@ def begin_scoped_tool(path, request, call, delegated, turn_id=None):
 
 def dispatch_mcp(path, request):
     """Claim the approved call immediately before native argument preparation."""
+    # Multiple pre-hooks may pass before the first approved call claims its
+    # operation. Release the scope lock between checks so its post-hook can run.
+    deadline = time.monotonic() + 20
+    delay = 0.25
+    owner = None
+    while time.monotonic() < deadline:
+        owner = _try_dispatch_mcp(path, request, owner)
+        if owner is None:
+            return
+        time.sleep(min(delay, max(0, deadline - time.monotonic())))
+        delay = min(delay * 2, 2)
+    raise RecoveryConflict("Previous operation still requires verification")
+
+
+def _try_dispatch_mcp(path, request, owner):
     from task_recovery_rpc import execute
     from .admission import admit, locked, load, write
 
     with locked(path):
         frame = load(path)
         recovery = frame.get("recovery")
+        if owner is not None and owner != recovery:
+            raise RecoveryConflict("Native MCP execution changed while waiting")
         if not recovery and frame["context"].get("role") == "manager":
             return  # Managers have no Worker journal.
         key = request["callId"]
@@ -201,6 +218,16 @@ def dispatch_mcp(path, request):
                 or review["digest"] != Recovery.digest(request["arguments"])):
             raise RecoveryConflict("Missing, changed or already dispatched MCP call")
         check_phase_tool(frame["context"], {"tool_name": review["name"]})
+        pending = frame.get("native_tool")
+        if pending and pending["identity"] == recovery["identity"]:
+            task_mode = recovery["kind"] == "task"
+            current = execute({"action": "current" if task_mode else "matrix.message.owned",
+                               "identity": recovery["identity"], "runtime": member_runtime(),
+                               "device_delivery": True})
+            task = current["task"] if task_mode else current
+            op = (task["execution"].get("checkpoint") or {}).get("operation") or {}
+            if op.get("state") == "started" and op.get("id") == pending["operation"]:
+                return recovery
         admit(frame)
         if not review["delegated"]:
             call = {"id": key, "name": review["name"], "arguments": request["arguments"],
