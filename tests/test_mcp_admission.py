@@ -80,7 +80,7 @@ class McpAdmissionTest(unittest.TestCase):
         self.hook()
         self.invoke("mcp_dispatch")
         self.hook({"isError": True, "_meta": {"agentteams.mcpOutcome": "unconfirmed"}})
-        with self.assertRaises(RecoveryConflict):
+        with patch('time.sleep', side_effect=AssertionError('already returned')), self.assertRaises(RecoveryConflict):
             self.invoke("guard")
         self.assertNotIn("finish_tools", self.calls)
 

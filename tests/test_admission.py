@@ -23,6 +23,38 @@ def hook(event='PreToolUse', name='mcp__teamharness__task'):
 
 
 class AdmissionTests(unittest.TestCase):
+    def test_yielded_cell_waits_for_own_receipt_without_replaying(self):
+        state = frame()
+        identity = state['recovery']['identity']
+        state['native_tool'] = dict(identity=identity, operation='mine')
+        started = {'task': {'execution': {'checkpoint': {
+            'operation': {'id': 'mine', 'state': 'started'}}}}}
+        with patch('task_recovery_rpc.execute', side_effect=[
+                RecoveryConflict('pending'), started, {'receipts': ['verified']}]) as rpc, \
+                patch('time.sleep') as sleep:
+            self.assertEqual(admission.admit_model(state), {'receipts': ['verified']})
+            self.assertEqual([c.args[0]['action'] for c in rpc.call_args_list],
+                             ['admit_tools', 'current', 'admit_tools'])
+            sleep.assert_called_once()
+
+    def test_foreign_or_stuck_operation_stays_blocked(self):
+        state = frame()
+        state['native_tool'] = dict(identity=state['recovery']['identity'], operation='mine')
+        for owner in ('foreign', 'mine'):
+            def execute(request):
+                if request['action'] == 'admit_tools':
+                    raise RecoveryConflict('pending')
+                self.assertEqual(request['action'], 'current')
+                return {'task': {'execution': {'checkpoint': {
+                    'operation': {'id': owner, 'state': 'started'}}}}}
+            elapsed = []
+            with patch('task_recovery_rpc.execute', side_effect=execute), \
+                    patch('time.monotonic', side_effect=lambda: sum(elapsed)), \
+                    patch('time.sleep', side_effect=elapsed.append):
+                with self.assertRaises(RecoveryConflict):
+                    admission.admit_model(state)
+                self.assertEqual(sum(elapsed), 20 if owner == 'mine' else 0)
+
     def test_stuck_tool_wait_is_bounded_and_never_replaces_pending_work(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / 'scope.json'

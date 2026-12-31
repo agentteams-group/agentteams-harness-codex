@@ -6,6 +6,7 @@ import os
 from .subscription import member_runtime
 from pathlib import Path
 import sys
+import time
 from contextlib import contextmanager
 
 from .task_protocol import common
@@ -115,6 +116,43 @@ def admit(frame):
     return result
 
 
+def admit_model(frame):
+    """A yielded code-mode cell can still be completing its PostToolUse."""
+    from task_recovery import RecoveryConflict
+    from task_recovery_rpc import execute
+    recovery = frame.get('recovery') or {}
+    pending = frame.get('native_tool') or {}
+    # The post hook removes the review even for an unconfirmed MCP result.
+    # In that case the tool already returned and there is nothing to wait for.
+    if pending.get('mcp_call_id') and pending['mcp_call_id'] not in frame.get('mcp_reviews', {}):
+        return admit(frame)
+    if (recovery.get('kind') != 'task' or not pending.get('operation')
+            or pending.get('identity') != recovery['identity']):
+        return admit(frame)
+    # The SDK callback expires after 30 seconds. Never replay or finish a
+    # command here. Only the authoritative admission can release inference.
+    deadline = time.monotonic() + 20
+    delay = 0.25
+    while True:
+        try:
+            return admit(frame)
+        except RecoveryConflict:
+            if time.monotonic() >= deadline:
+                raise
+            current = execute({'action': 'current', 'identity': recovery['identity'],
+                               'device_delivery': True})
+            checkpoint = current['task']['execution'].get('checkpoint') or {}
+            op = checkpoint.get('operation') or {}
+            if op.get('id') != pending['operation'] or checkpoint.get('delivery') == 'pending':
+                raise
+            if op.get('state') == 'verified':
+                return admit(frame)
+            if op.get('state') != 'started':
+                raise
+            time.sleep(min(delay, max(0, deadline - time.monotonic())))
+            delay = min(2, delay * 2)
+
+
 def publish_context(context, path=None):
     path = path or os.getenv(ENV)
     if not path:
@@ -201,7 +239,7 @@ def main():
         else:
             raise RuntimeError('The native Task phase is complete')
     else:
-        result = admit(frame)
+        result = admit_model(frame)
     result = {'ok': True, 'receipts': [receipt for receipt in result.get('receipts', [])
               if not checkpoint_rows_present(home, frame['observed'].get(receipt['receiptId'], {}).get('threadId'),
                   frame['observed'].get(receipt['receiptId'], {}).get('rows'))],

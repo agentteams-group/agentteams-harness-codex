@@ -208,7 +208,8 @@ def dispatch_mcp(path, request):
             action = "begin_tools" if recovery["kind"] == "task" else "matrix.message.begin_tools"
             operation = execute({"action": action, "identity": recovery["identity"],
                                  "runtime": member_runtime(), "device_delivery": True, "calls": [call]})
-            frame["native_tool"] = {"identity": recovery["identity"], "operation": operation}
+            frame["native_tool"] = {"identity": recovery["identity"], "operation": operation,
+                                    "mcp_call_id": key}
         review["dispatched"] = True
         write(path, frame)
 
