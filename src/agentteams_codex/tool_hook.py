@@ -173,6 +173,9 @@ def begin_scoped_tool(path, request, call, delegated, turn_id=None):
                         sys.exit(2)
                     admitted = execute({**request, "calls": [call]})
                     frame["native_tool"] = {"identity": request["identity"], "operation": admitted}
+                    if call["name"] == "apply_patch" and turn_id:
+                        frame["native_tool"].update(turn_id=turn_id, patch_call=call["id"],
+                                                    patch_digest=Recovery.digest(call["arguments"]))
                     if call["name"] == "Bash" and turn_id:
                         digest = patch_digest(call["arguments"].get("command"))
                         if digest:
@@ -241,6 +244,40 @@ def _try_dispatch_mcp(path, request, owner):
         write(path, frame)
 
 
+def confirm_patch_event(scope, turn_id, item):
+    """Use a successful native fileChange when the SDK omitted the post hook."""
+    if not turn_id or item.get("type") != "fileChange" or item.get("status") != "completed" or not item.get("id"):
+        return
+    from .admission import locked, load, write
+    from task_recovery_rpc import execute
+
+    with locked(scope.path):
+        frame = load(scope.path)
+        recovery = frame.get("recovery") or {}
+        pending = frame.get("native_tool") or {}
+        if (not recovery or recovery != scope.frame.get("recovery") or frame.get("complete")
+                or pending.get("identity") != recovery.get("identity")
+                or pending.get("turn_id") != turn_id or pending.get("patch_call") != item["id"]
+                or pending.get("settled_patch") or not pending.get("operation")):
+            return
+        task = recovery["kind"] == "task"
+        request = dict(identity=recovery["identity"], runtime=member_runtime(), device_delivery=True)
+        current = execute({**request, "action": "current" if task else "matrix.message.owned"})
+        execution = (current["task"] if task else current)["execution"]
+        op = (execution.get("checkpoint") or {}).get("operation") or {}
+        if op.get("state") != "started" or op.get("id") != pending["operation"]:
+            return
+        calls = json.loads(op.get("evidence") or "[]")
+        if (len(calls) != 1 or calls[0].get("name") != "apply_patch" or calls[0].get("id") != item["id"]
+                or not pending.get("patch_digest") or calls[0].get("arguments_sha256") != pending["patch_digest"]):
+            return
+        execute({**request, "action": "finish_tools" if task else "matrix.message.finish_tools",
+                 "operation_id": op["id"], "results": [{"id": item["id"], "content":
+                 {"type": "fileChange", "status": "completed"}}]})
+        pending["settled_patch"] = item["id"]
+        write(scope.path, frame)
+
+
 def scoped_tool(frame, hook, path=None):
     """Use private SDK registration and the common operation journal."""
     from task_recovery_rpc import execute
@@ -277,6 +314,17 @@ def scoped_tool(frame, hook, path=None):
             begin_scoped_tool(path, request, call, delegated, hook.get('turn_id'))
         elif not delegated:
             execute({**request, 'calls': [call]})
+        return
+    if path is not None and hook["tool_name"] == "apply_patch" and not delegated:
+        from .admission import locked, load
+        with locked(path):
+            saved = load(path)
+            if saved.get("recovery") != recovery:
+                raise RecoveryConflict("Patch scope changed")
+            pending = saved.get("native_tool") or {}
+            if pending.get("settled_patch") == hook["tool_use_id"]:
+                return
+            finish_scoped_tool(request, recovery, hook, prefix)
         return
     if path is not None and hook["tool_name"].startswith("mcp__"):
         from .admission import locked, load, write

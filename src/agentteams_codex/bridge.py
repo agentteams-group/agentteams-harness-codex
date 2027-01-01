@@ -35,7 +35,7 @@ from .native_input import completed_commands, rollout_digest, checkpoint_rows_pr
 from .input_barrier import InputBarrier, ENV as BARRIER_ENV
 from .admission import Scope as NativeScope, ENV as SCOPE_ENV, COMMAND_ENV as ADMISSION_COMMAND_ENV
 from .managed_matrix import ManagedMatrix, session_workspace, turn_slot
-from .tool_hook import require_hooks
+from .tool_hook import confirm_patch_event, require_hooks
 from .tool_progress import private_inspection, ToolProgress, continuation_reply, run_id
 from .config import bailian_summary_stream, managed_worker, mcp_config_lines, native_approval_policy, prepare, read_runtime, responses_gateway, sync_assigned_skills, _role
 from .user_prompt import workspace_prompt_for_turn
@@ -1946,6 +1946,11 @@ class Bridge:
                             )
                     if method == "item/completed":
                         collect_answer(answers, params.get("item", {}))
+                        if params.get("turnId") == turn["id"] and params.get("threadId") == thread_id:
+                            try:
+                                confirm_patch_event(native_scope, turn["id"], params.get("item") or {})
+                            except Exception as exc:
+                                trace_event("patch.receipt_pending", error_type=type(exc).__name__)
                     show_tools = (
                         not config.get("desired", {})
                         .get("channels", {})
