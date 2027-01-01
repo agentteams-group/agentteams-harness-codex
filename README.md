@@ -80,7 +80,7 @@ For [Bailian Responses](https://help.aliyun.com/zh/model-studio/qwen-api-via-ope
 
 ### Managed ChatGPT subscription
 
-Build with `AT_CONTEXT` pointing to the matching subscription-aware Core checkout so the packaged `agt` and Manager prompts include subscription support. Use the same image with runtime `codex-chatgpt`.
+Build with `AT_CONTEXT` pointing to the matching subscription-aware Core checkout so the packaged `agt` and Manager prompts include subscription support. Use the same image with runtime `codex` and subscription `chatgpt`.
 The Controller pins the image and mounts a private per-resource volume. Only
 the root login process runs the official Codex device flow. Its control endpoint
 verifies Linux peer credentials. The unprivileged bridge can request an ephemeral

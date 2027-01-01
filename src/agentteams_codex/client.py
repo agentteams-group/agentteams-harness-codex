@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 import queue
-from .subscription import member_runtime, public_failure, turn_grant
+from .subscription import uses_chatgpt, public_failure, turn_grant
 import signal
 import shutil
 import subprocess
@@ -35,7 +35,7 @@ class Client:
 
     def __init__(self, workspace: Path, *, command=None, env=None, timeout=60, trace_context=None, config_args=(),
                  workspace_prompt=None, bailian_summaries=False, private=False, native_effort=None):
-        subscription = not private and member_runtime() == "codex-chatgpt"
+        subscription = not private and uses_chatgpt()
         self.private = private or subscription
         self.subscription = subscription
         self._lease_closed = threading.Event()

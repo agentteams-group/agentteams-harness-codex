@@ -183,3 +183,32 @@ def test_failed_refresh_never_returns_rejected_token(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="renewal failed"):
         auth.action("refresh", auth.generation + ":" + account.hashlib.sha256(b"old").hexdigest())
     cli.request.assert_called_once_with("account/read", {"refreshToken":True})
+
+
+@pytest.mark.parametrize("role", ["leader", "worker", "manager"])
+def test_subscription_registers_codex_without_gateway(tmp_path, monkeypatch, role):
+    from agentteams_codex.config import read_runtime, responses_gateway
+    from agentteams_codex.subscription import member_runtime
+    from worker_matrix_state import WorkerMatrix
+    monkeypatch.setenv("AGENTTEAMS_CODEX_SUBSCRIPTION", "1")
+    monkeypatch.setattr("agentteams_codex.config.managed_worker", lambda: role != "manager")
+    monkeypatch.setenv("AGENTTEAMS_WORKER_NAME", "alice")
+    monkeypatch.setenv("AGENTTEAMS_WORKER_MATRIX_TOKEN", "test-only")
+    config = {"apiVersion":"agentteams.io/v1beta1","kind":"MemberRuntimeConfig",
+              "member":{"runtime":"codex","subscription":"chatgpt","runtimeName":"alice",
+                        "matrixUserId":"@alice:test","role":role},
+              "matrix":{"transport":{"homeserver":"https://test"}},"storage":{"memberPrefix":"agents/alice"}}
+    path = tmp_path / "runtime.yaml"
+    path.write_text(json.dumps(config))
+    loaded = read_runtime(path)
+    assert loaded["member"]["runtime"] == member_runtime() == "codex"
+    assert responses_gateway(loaded) is None
+    if role != "manager":
+        recovery = Mock(process="new")
+        recovery.request.side_effect = [{"runtime":"codex","instance_id":"k8s/new","etag":""}, {}]
+        WorkerMatrix(member_runtime(), recovery=recovery).start()
+        recovery.request.assert_called_with("POST", "runtime/matrix",
+            {"action":"start","instance_id":"k8s/new","process_id":"new"},create=True)
+    monkeypatch.delenv("AGENTTEAMS_CODEX_SUBSCRIPTION")
+    with pytest.raises(ValueError, match="subscription"):
+        read_runtime(path)

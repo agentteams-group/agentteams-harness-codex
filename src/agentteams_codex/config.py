@@ -11,7 +11,7 @@ from task_recovery import enabled as managed_worker
 from worker_runtime_config import project, sync_skill_files
 from agentteams_skill_warnings import check_skill, report_warnings
 from .agent_tools import shared_remote
-from .subscription import member_runtime
+from .subscription import uses_chatgpt, member_runtime
 from .native_telemetry import configuration as native_telemetry_configuration
 from runtime_control import approval_mode, mcp_approval
 
@@ -25,12 +25,21 @@ def native_approval_policy(config):
 
 def read_runtime(path: Path) -> dict:
     config = yaml.safe_load(path.read_text())
+    # Read existing subscription workspaces once, without using a deployment
+    # profile as the Matrix or task identity.
+    member = config.get("member") if isinstance(config, dict) else None
+    if not isinstance(member, dict):
+        raise ValueError("Missing Codex member")
+    if uses_chatgpt() and member.get("runtime") == "codex-chatgpt" and "subscription" not in member:
+        member.update(runtime="codex", subscription="chatgpt")
+    if (member.get("subscription") or "") != ("chatgpt" if uses_chatgpt() else ""):
+        raise ValueError("Codex subscription does not match the current process")
     if (
         not isinstance(config, dict)
         or config.get("member", {}).get("runtime") != member_runtime()
     ):
         raise ValueError("runtime.yaml must describe a codex member")
-    subscription = member_runtime() == "codex-chatgpt"
+    subscription = uses_chatgpt()
     if subscription and config.get("desired", {}).get("model") is not None:
         raise ValueError("ChatGPT subscriptions cannot use gateway bindings")
     if managed_worker():
@@ -108,7 +117,7 @@ def sync_assigned_skills(config: dict, home: Path, plugin: Path, builtin_ids=Non
 
 
 def responses_gateway(config):
-    if member_runtime() == "codex-chatgpt":
+    if uses_chatgpt():
         return None
     model = config.get("desired", {}).get("model", {})
     managed = managed_worker()
@@ -277,7 +286,7 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
         'sandbox_mode = "workspace-write"',
         'features.default_mode_request_user_input = true',
     ]
-    if member_runtime() == "codex-chatgpt":
+    if uses_chatgpt():
         model = desired.get("nativeModel") or None
         lines = lines[1:]  # Leave model selection to Codex when unset.
         if model:
@@ -381,7 +390,7 @@ def mcp_config_lines(config: dict, *, agent_tools=False) -> list[str]:
                 lines += [f"command = {json.dumps(sys.executable)}", 'env_vars = ["PYTHONPATH"]']
                 continue
             lines.append(f"url = {json.dumps(server['url'])}")
-            key_env = "AGENTTEAMS_MCP_CONSUMER" if member_runtime() == "codex-chatgpt" else "CODEX_GATEWAY_KEY"
+            key_env = "AGENTTEAMS_MCP_CONSUMER" if uses_chatgpt() else "CODEX_GATEWAY_KEY"
             lines.append(f'bearer_token_env_var = "{key_env}"')
         elif server.get("command"):
             lines += [

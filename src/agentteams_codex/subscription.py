@@ -5,7 +5,11 @@ import socket
 
 
 def member_runtime():
-    return "codex-chatgpt" if os.getenv("AGENTTEAMS_CODEX_SUBSCRIPTION") == "1" else "codex"
+    return "codex"
+
+
+def uses_chatgpt():
+    return os.getenv("AGENTTEAMS_CODEX_SUBSCRIPTION") == "1"
 
 
 def public_failure(error):
