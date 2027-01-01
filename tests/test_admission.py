@@ -274,3 +274,47 @@ class AdmissionTests(unittest.TestCase):
                 with self.assertRaises(RecoveryConflict):
                     tool_hook.nested_patch(path, request, post)
                 self.assertEqual(len(finishes), 1)
+
+
+def test_native_patch_event_owned_completion():
+    from types import SimpleNamespace
+    from task_recovery import Recovery
+
+    for kind in ('task', 'message'):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "scope.json"
+            context = frame()
+            context["recovery"]["kind"] = kind
+            admission.write(path, context)
+            scope = SimpleNamespace(path=path, frame=context)
+            call = dict(id="call-native", name="apply_patch", arguments={"command": "patch"})
+            op = dict(id="op", state="started", evidence=json.dumps([
+                dict(id=call["id"], name=call["name"], arguments_sha256=Recovery.digest(call["arguments"]))]))
+            row = dict(execution=dict(checkpoint=dict(operation=op)))
+            receipts = []
+            def execute(r):
+                if r["action"] == "tool_policy":
+                    return {"mode":"journal"}
+                if r["action"].endswith("begin_tools"):
+                    return "op"
+                if r["action"].endswith("finish_tools"):
+                    receipts.append(r)
+                    return
+                return {"task": row} if kind == "task" else row
+            event = dict(id=call["id"], type="fileChange", status="completed")
+            with patch("task_recovery_rpc.execute",side_effect=execute), patch.object(admission,"admit"):
+                tool_hook.begin_scoped_tool(path, dict(identity=context["recovery"]["identity"], action="begin_tools"), call, False, "turn")
+                for change in (dict(id="other"),dict(status="failed"),dict(type="commandExecution")):
+                    tool_hook.confirm_patch_event(scope,"turn",{**event,**change})
+                tool_hook.confirm_patch_event(scope,"other",event)
+                for k,v in (("state","unknown"),("id","other"),("state","verified"),
+                            ("evidence",op["evidence"].replace("arguments_sha256","missing"))):
+                    with patch.dict(op,{k:v}):
+                        tool_hook.confirm_patch_event(scope,"turn",event)
+                assert not receipts
+                tool_hook.confirm_patch_event(scope,"turn",event)
+                tool_hook.confirm_patch_event(scope,"turn",event)
+                tool_hook.scoped_tool(context,hook("PostToolUse","apply_patch"),path)
+                assert len(receipts)==1
+                assert receipts[0]["action"]==("finish_tools" if kind=="task" else "matrix.message.finish_tools")
+                assert receipts[0]["operation_id"]=="op"
