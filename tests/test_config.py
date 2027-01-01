@@ -161,9 +161,19 @@ class ConfigTests(unittest.TestCase):
     def test_agent_data_is_writable_and_described_when_available(self):
         data = Path("/opt/agent-data")
         is_dir = Path.is_dir
-        with patch.object(Path, "is_dir", lambda path: path == data or is_dir(path)):
+        roots = [data / name for name in ("tools", "cache", "projects")]
+        with patch.object(Path, "is_dir", lambda path: path in [data, *roots] or is_dir(path)):
             _, instructions, config = self.prepare()
-        self.assertEqual(config["sandbox_workspace_write"]["writable_roots"], [str(data)])
+        self.assertEqual(config["sandbox_workspace_write"]["writable_roots"], [str(root) for root in roots])
+
+        def partial_volume(path):
+            return path in (data, *roots[:2]) if path.is_relative_to(data) else is_dir(path)
+
+        with patch.object(Path, "is_dir", partial_volume), patch.object(
+            Path, "is_symlink", lambda path: path == roots[1]
+        ):
+            _, _, partial = self.prepare()
+        self.assertEqual(partial["sandbox_workspace_write"]["writable_roots"], [str(roots[0])])
         self.assertIn("/opt/agent-data/tools", instructions)
         with patch.object(Path, "is_dir", lambda path: path != data and is_dir(path)):
             _, instructions, config = self.prepare()

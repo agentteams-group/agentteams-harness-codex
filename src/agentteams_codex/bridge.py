@@ -323,6 +323,33 @@ def restore_codex(archive, home):
         source.extractall(home)
 
 
+def sandbox_compatible_thread(home, thread_id):
+    """Codex unions restored grants with current roots, even with a turn override."""
+    from .native_input import rollout_path
+
+    path = rollout_path(home, thread_id)
+    if not path:
+        return thread_id
+    with path.open("rb") as stream:
+        for line in stream:
+            if b'thread_settings_applied' not in line or b'/opt/agent-data"' not in line:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            payload = event.get("payload") or {}
+            if payload.get("type") != "thread_settings_applied":
+                continue
+            settings = payload.get("thread_settings") or {}
+            policy = settings.get("permission_profile") or {}
+            entries = (policy.get("file_system") or {}).get("entries") or []
+            if any(item.get("access") == "write" and (item.get("path") or {}).get("path") == "/opt/agent-data"
+                   for item in entries):
+                return None
+    return thread_id
+
+
 def task_thread(home, recovery, task, work):
     sessions = WorkerSessions(member_runtime(), recovery=recovery)
     view = sessions.load(work)
@@ -1277,14 +1304,15 @@ class Bridge:
 
     def turn_thread(self, session, event, record, config):
         if event.get("message_execution"):
-            return event["thread_id"]
-        if event.get("recovery"):
-            return event["recovery"].get("thread_id")
-        thread_id = self.journal.data["rooms"].get(session)
-        # An uncertain dispatch must still be reconciled on its original thread.
-        if record.get("thread_id"):
+            thread_id = event["thread_id"]
+        elif event.get("recovery"):
+            thread_id = event["recovery"].get("thread_id")
+        elif record.get("thread_id"):
+            # An uncertain dispatch must still be reconciled on its original thread.
             return record["thread_id"]
-        return compatible_room_thread(self.home, thread_id, config)
+        else:
+            thread_id = compatible_room_thread(self.home, self.journal.data["rooms"].get(session), config)
+        return sandbox_compatible_thread(self.home, thread_id) if thread_id else None
 
     def run_turn(self, event, record):
         trace_event("turn.begin", room_id=event["room_id"], event_id=event["event_id"])
