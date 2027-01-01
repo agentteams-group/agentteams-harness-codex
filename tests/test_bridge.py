@@ -52,6 +52,29 @@ class StateTests(unittest.TestCase):
             event = {"message_execution": {"generation": 1}, "thread_id": "managed"}
             self.assertEqual(bridge.turn_thread(room, event, {}, {}), "managed")
 
+    def test_new_turn_ignores_legacy_volume_grant_but_preserves_dispatch_reconciliation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge = Bridge.__new__(Bridge)
+            bridge.home = Path(tmp)
+            bridge.journal = Journal(bridge.home / "journal.json")
+            thread = "c8c3cffb-faa7-43b9-88fb-a9cc1bbd0bb3"
+            bridge.journal.data["rooms"]["room"] = thread
+            path = bridge.home / "sessions" / f"rollout-test-{thread}.jsonl"
+            path.parent.mkdir()
+            meta = {"type": "session_meta", "payload": {"id": thread}}
+            for root, access, expected in [("/opt/agent-data/tools", "write", thread),
+                                           ("/opt/agent-data", "read", thread),
+                                           ("/opt/agent-data", "write", None)]:
+                entry = {"path": {"type": "path", "path": root}, "access": access}
+                profile = {"file_system": {"entries": [entry]}}
+                event = {"type": "event_msg", "payload": {"type": "thread_settings_applied",
+                         "thread_settings": {"permission_profile": profile}}}
+                path.write_text(json.dumps(meta) + "\n" + json.dumps(event) + "\n")
+                for source in ({}, {"recovery": {"thread_id": thread}},
+                               {"message_execution": {"generation": 1}, "thread_id": thread}):
+                    self.assertEqual(bridge.turn_thread("room", source, {}, {}), expected)
+                self.assertEqual(bridge.turn_thread("room", {}, {"thread_id": thread}, {}), thread)
+
     def test_task_shutdown_ends_the_old_control_scope_without_failure(self):
         for state, stopping, expected in [
                 (None, True, "stopped"), (None, False, "failed"), ("failed", True, "failed"),
