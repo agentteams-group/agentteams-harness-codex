@@ -259,7 +259,7 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
     has_data_volume = role != "manager" and data_directory.is_dir()
     if has_data_volume:
         context.append(
-            "Use /opt/agent-data for local files you want to keep after container replacement. "
+            "Keep local projects in /opt/agent-data/projects and dependency caches in /opt/agent-data/cache. "
             "Install persistent CLI tools and their dependencies in /opt/agent-data/tools, "
             "with executables in /opt/agent-data/tools/bin. For Node CLI packages, "
             "use npm install --global --prefix /opt/agent-data/tools. "
@@ -303,7 +303,12 @@ def prepare(config: dict, home: Path, workspace: Path, plugin: Path, *, trace_at
     if os.getenv("AGENTTEAMS_CODEX_PROMPT_ORIGIN_SIGNER"):
         lines.append(f"writable_roots = [{json.dumps(str(workspace))}]")
     elif has_data_volume:
-        lines.append(f"writable_roots = [{json.dumps(str(data_directory))}]")
+        # The mount itself can be root-owned. Bubblewrap needs to create
+        # protected placeholders in each writable root before starting a tool.
+        directories = (data_directory / name for name in ("tools", "cache", "projects"))
+        roots = [str(path) for path in directories if not path.is_symlink() and path.is_dir()]
+        if roots:
+            lines.append(f"writable_roots = {json.dumps(roots)}")
     if os.getenv('AGENTTEAMS_CONTROLLER_URL'):
         lines += ['network_access = true']
     lines += [
